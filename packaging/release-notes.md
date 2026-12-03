@@ -13,9 +13,5 @@ Copies on 0.1.x update to Lite. To move to Full Suite, install its setup over Li
 
 ## What's new
 
-- **Sources that list a chapter twice.** Some sites list the same chapter more than once: uploaded again, or the whole chapter beside its halves. A source plugin can now say its site does (`CHECK_COPIES`). After Get chapters, Recap Studio then compares the new chapters' pictures with the chapters numbered near them. A new chapter whose pages are already in another one is taken out again and isn't offered again, and the job's note names it. Side stories with pages of their own stay, and other sources are left as they are.
-- **Drop folders and files.** A folder dropped on a project becomes chapters, one per folder however deep, named and placed as Import a folder does. On the library, a `.recap` file opens, and anything else starts New project named after it; the files go in once it's made.
-- **A project waiting its turn says Waiting…** in the library and the rail, not "Working".
-- **The docs and the app's own words match the 0.5 layout:** the rail, the stages, Settings as a page and the one-page New project, with ten new screenshots of the Black Jack sample. Hints, job notes and errors that still named the old tabs now name the stages.
-- **The narration skill for Claude Code** tells a nervous but willing scene (shyness, first-time nerves, "are you sure?") as willing, not as pressured.
-- **The plugins:** Advanced Cutting 1.1.1, Autopilot 1.1.1, Find the series 1.2.3 and Trending finder 1.1.3 name the stages and Settings → Manage plugins.
+- **Suggest names and Scan again while a recap waits.** When Make the recap pauses before the script for you to review the characters, Suggest names and Scan again now work: the paused recap does them and goes on waiting, and its message says what happened. When a job is paused for something else, such as Claude Code's login, they offer to stop it first. Nothing is lost: Make the recap carries on from where it stopped.
+- **An expired Claude Code sign-in pauses the recap.** Claude Code's "Failed to authenticate… run `claude auth login`" now pauses until you log in, as its other sign-in messages do. Before, the names step counted it as a failure, and the recap went on to the script without any names.

@@ -185,6 +185,8 @@ def _submit(p: dict, steps: list[str], chapters=None, mode="missing", options=No
     from . import pipeline
     current = pipeline.latest_for(p["id"])
     if current and current["status"] in pipeline.ACTIVE:
+        if pipeline.ask_waiting(current, steps, chapters):  # (Make the recap waiting for the characters does them)
+            return pipeline.public(current)
         raise ToolError(f"A job is already running for {p['name']} ({current['step']}: {current['message']}). "
                         "Wait for it (job_status) or cancel it (cancel_job).")
     return pipeline.public(pipeline.submit(p["id"], steps, None, chapters, mode, options=options))

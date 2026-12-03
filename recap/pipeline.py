@@ -2131,24 +2131,76 @@ def _trust_names(pid) -> int:
 
 
 def _characters_hold(job):
+    """Wait before the script while the scan has characters to review. Scan again and Suggest names pressed
+    meanwhile are done by this job (ask_waiting), which then waits again."""
     pid = job["project"]
     p = store.load(pid)
-    scan, n = p.get("scan") or {}, _open_groups(p)
-    if not n or scan.get("held"):
+    if not _open_groups(p) or (p.get("scan") or {}).get("held"):
         return
-    job["waiting_for"] = "characters"
-    try:
-        pause_for(job, f"Paused before the script: the character scan found {n} character{'s' if n != 1 else ''} "
-                       "to review. Add or ignore each one (Review characters) and the script is written, or Resume "
-                       "to write it now.",
-                  until=lambda: not _open_groups(store.load(pid)))
-    finally:
-        job.pop("waiting_for", None)
+    trouble = ""
+    while n := _open_groups(store.load(pid)):
+        job["waiting_for"] = "characters"
+        try:
+            pause_for(job, f"Paused before the script: the character scan found {n} character{'s' if n != 1 else ''} "
+                           "to review. Add or ignore each one (Review characters) and the script is written, or "
+                           f"Resume to write it now.{trouble}",
+                      until=lambda: not _open_groups(store.load(pid)) or bool(job.get("asked")))
+        finally:
+            job.pop("waiting_for", None)
+        asked = job.pop("asked", None)
+        if not asked:  # resumed, or each one added or ignored
+            break
+        trouble = _do_asked(job, asked)
 
     def apply(q):  # not asked again for this scan
-        if (q.get("scan") or {}).get("id") == scan["id"]:
+        if q.get("scan"):
             q["scan"]["held"] = True
     store.update(pid, apply)
+
+
+def ask_waiting(job, steps, chapters) -> bool:
+    """Scan again or Suggest names, pressed while Make the recap waits for the scan's characters to be reviewed:
+    the waiting job does them (the app runs one job at a time, and this one holds the project), then waits
+    again. False when the job isn't waiting for that, or for other steps."""
+    if (job.get("status") != "paused" or job.get("waiting_for") != "characters"
+            or not steps or not set(steps) <= {"scan", "names"}):
+        return False
+    job["asked"] = {"scan": "scan" in steps, "names": "names" in steps, "chapters": chapters}
+    return True
+
+
+def _do_asked(job, asked) -> str:
+    """What ask_waiting passed on; returns a sentence for the next pause when it failed (the review works
+    without it, so the job goes on waiting)."""
+    pid, what = job["project"], "Scanning"
+    try:
+        if asked["scan"]:
+            p = store.load(pid)
+            record = _scan(job, p, asked["chapters"] or [c["id"] for c in p["chapters"]])
+            if not record["groups"]:
+                return " The scan found no characters."
+        what = "Suggesting names"
+        if asked["names"] and _open_groups(store.load(pid)):
+            named, total, label = _suggest_names(job, store.load(pid))
+            return f" {label} suggested names for {named} of {total} groups."
+    except (Cancelled, InterruptedError):
+        raise
+    except Exception as e:
+        traceback.print_exc()
+        return f" {what} failed: {e}"
+    return ""
+
+
+def stop_paused(job, seconds: float = 5.0) -> bool:
+    """Cancel a paused job so something else can run (Suggest names while Make the recap waits for Claude Code's
+    login). It's only waiting, so it ends at once, with nothing lost: running it again carries on from there."""
+    if job.get("status") != "paused":
+        return False
+    job["cancel"] = True
+    end = time.time() + seconds
+    while job["status"] in ACTIVE and time.time() < end:
+        time.sleep(0.1)
+    return job["status"] not in ACTIVE
 
 
 def run_names(job):

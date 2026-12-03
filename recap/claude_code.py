@@ -48,8 +48,10 @@ DRAFT_HEAD = ("The story so far isn't here yet: the chapter before this one is s
               "and draft your scenes now. When it's here, next_request says READY with it, and it's added here.")
 # what an agent's last words say when it stopped for something the user has to fix
 TROUBLE = {
+    # (an expired sign-in that can't be renewed says "Failed to authenticate: this login reached its time limit
+    # and cannot be renewed. Run `claude auth login`...")
     "login": re.compile(r"(?i)not logged in|please run /login|/login|invalid api key|authentication_error|"
-                        r"oauth token has expired"),
+                        r"oauth token has expired|failed to authenticate|claude auth login"),
     "limit": re.compile(r"(?i)usage limit|limit reached|hit your limit|out of extra usage|credit balance|"
                         r"rate_limit_error"),
 }

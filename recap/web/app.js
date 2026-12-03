@@ -1180,7 +1180,7 @@ async function renderScanDialog(st = null) {
   $("#scan-download").textContent = `Download (${st.download_mb} MB)`;
   $("#scan-cancel-dl").hidden = !busy;
   $("#scan-start").hidden = !st.installed;
-  $("#scan-start").disabled = !!(current.job && ACTIVE.includes(current.job.status));
+  $("#scan-start").disabled = jobBusy();
   const minutes = (ids) => {
     const n = current.panels.filter((p) => !ids || ids.includes(p.chapter)).length;
     return n * SCAN_SECONDS < 60 ? "under a minute" : `about ${Math.round(n * SCAN_SECONDS / 60)} min`;
@@ -1207,13 +1207,26 @@ $("#scan-start").addEventListener("click", async () => {
   const chapters = scope === "ticked" ? [...selectedCh]
     : scope === "first" ? current.chapters.slice(0, SCAN_FIRST).map((c) => c.id) : null;
   const steps = $("#scan-names").checked ? ["scan", "names"] : ["scan"];  // Suggest names straight after
+  const stop = mustStop();
+  if (stop && !await ask("Stop the paused job and scan?", stopNote().trim(), { ok: "Stop it and scan" })) return;
   $("#scan-dialog").close();
   try {
-    current.job = await api(`/api/projects/${current.id}/run`, { method: "POST", json: { steps, chapters } });
+    current.job = await api(`/api/projects/${current.id}/run`, { method: "POST", json: { steps, chapters, stop } });
     renderJob();
     poll();
   } catch (e) { notify(e.message); }
 });
+
+// Scan and Suggest names while the project's job is paused: Make the recap waiting for the characters' review does
+// them itself and waits again (pipeline.ask_waiting); a job paused for anything else (Claude Code's login, say) is
+// stopped first, once you say so
+const jobBusy = () => !!(current.job && ACTIVE.includes(current.job.status) && current.job.status !== "paused");
+const mustStop = () => !!(current.job && current.job.status === "paused" && !waitingForCharacters());
+const stopNote = () => {  // (the pause's reason, without its "then press Resume")
+  const why = (current.job.message || "").replace(/^Paused: /, "").split(/(?<=\.) /)[0].replace(/\.$/, "");
+  return `\n\nThe project's job is paused${why ? `: ${why}` : ""}. It's stopped first. Nothing is lost: running it ` +
+    "again carries on from where it stopped.";
+};
 
 function openReview() {
   renderReview();
@@ -1239,12 +1252,14 @@ $("#review-clear").addEventListener("click", async () => {
 $("#review-names").addEventListener("click", async () => {
   const n = openGroups();
   if (!n) return notify("Every group is already added or ignored. Reopen one, or scan again.", "Nothing to name");
+  const stop = mustStop();
   if (!await ask(`Suggest names with ${writerLabel()}?`,
     `It's sent each group's pictures and the lines read around its appearances (${plural(Math.min(n, 30), "group")}, ` +
     "biggest first), in one request, or a few for services that take few pictures. Its suggestions fill in the cards " +
-    "for you to check; nothing is added until you say so.", { ok: "Suggest names" })) return;
+    "for you to check; nothing is added until you say so." + (stop ? stopNote() : ""),
+    { ok: stop ? "Stop it and suggest names" : "Suggest names" })) return;
   try {
-    current.job = await api(`/api/projects/${current.id}/run`, { method: "POST", json: { steps: ["names"] } });
+    current.job = await api(`/api/projects/${current.id}/run`, { method: "POST", json: { steps: ["names"], stop } });
     $("#review-dialog").close();
     renderJob();
     poll();
@@ -1283,7 +1298,7 @@ function renderReview() {
     (suggested.length ? ` Names suggested${suggested[0].suggestion.by ? ` by ${suggested[0].suggestion.by}` : ""}: check them before adding.` : "");
   $("#review-small-label").textContent = `Show small groups (${small.length})`;
   $("#review-names").textContent = suggested.length ? "Suggest names again" : "Suggest names";
-  $("#review-names").disabled = $("#review-rescan").disabled = !!(current.job && ACTIVE.includes(current.job.status));
+  $("#review-names").disabled = $("#review-rescan").disabled = jobBusy();
   $("#review-names").title = `${writerLabel()} (Settings → Script writer) reads each group's pictures and the lines around it, and suggests who it is.`;
   $("#review-add-all").hidden = !suggested.some((g) => !g.suggestion.extra && (g.suggestion.name || g.suggestion.character));
   reviewFields = new Map();

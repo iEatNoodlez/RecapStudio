@@ -1133,13 +1133,19 @@ def run(pid: str, steps: list[str] = Body(..., embed=True),
         only: list[str] | None = Body(None, embed=True),
         chapters: list[str] | None = Body(None, embed=True),
         mode: str = Body("missing", embed=True),
-        rewrite: list[str] | None = Body(None, embed=True)):
+        rewrite: list[str] | None = Body(None, embed=True),
+        stop: bool = Body(False, embed=True)):
     """rewrite: chapters whose script is written again from scratch, even when the job only does what's missing
-    (Write the chapter again while Voice waits for its wording to be checked)."""
+    (Write the chapter again while Voice waits for its wording to be checked). Scan and Suggest names while the
+    project's job is paused: done by that job when it waits for the characters' review (pipeline.ask_waiting),
+    else run once it's stopped, with stop (the page asks first)."""
     _project(pid)
     current = pipeline.latest_for(pid)
     if current and current["status"] in pipeline.ACTIVE:
-        raise HTTPException(409, "A job is already running for this project")
+        if pipeline.ask_waiting(current, steps, chapters):
+            return pipeline.public(current)
+        if not (stop and set(steps) <= {"scan", "names"} and pipeline.stop_paused(current)):
+            raise HTTPException(409, "A job is already running for this project")
     return pipeline.public(pipeline.submit(pid, steps, only, chapters, mode,
                                            options={"rewrite": rewrite} if rewrite else None))
 
