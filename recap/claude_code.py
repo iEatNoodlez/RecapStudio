@@ -12,6 +12,13 @@ Claude account), a few chapters at a time, with the narration skill's brief as i
 (recap-studio-narration in .claude\\skills next to the app folder: a series' saved brief when there is one, else the
 template). A Claude Code session can answer with its own agents instead (mcp.py's write_script, agents
 "session"), as the skill describes.
+
+Antigravity (Settings → Script writer → Antigravity) works the same way with Google's command line, `agy -p`, on
+the user's Google AI plan (Gemini, or Claude where the plan has it). agy takes no per-run flags for its tools, so each
+run's folder holds them: .agents\\mcp_config.json (the app's MCP server), .agents\\agents\\recap-writer.md (an agent
+allowed only to read files, with the brief as its instructions) and agy_settings.json (for this run only: the app's
+tools allowed; commands, writing files and the web denied; agy's Auto mode off). Nothing of the user's own agy
+settings is changed, and the app never touches agy's sign-in.
 """
 import base64
 import json
@@ -64,8 +71,39 @@ PAUSE = {
               "writers in Settings → Script writer."),
 }
 
+# the writers whose agents work through this module: Claude Code, and Antigravity (Google's agy command line)
+WRITERS = ("claude_code", "antigravity")
+AGY_AGENT = "recap-writer"
+AGY_TOOLS = ["view_file"]  # the request's files (list_dir is a name agy no longer uses); the app's MCP tools come from .agents\mcp_config.json
+# for one run only (--settings): the app's tools allowed without asking; commands, writing and the web denied (deny
+# rules hold in every mode); Auto mode off, so nothing else is approved on its own. The agent's tool list leaves out
+# web search, the browser, subagents and images, which no permission covers.
+AGY_SETTINGS = {"agentMode": "", "toolPermission": "request-review",
+                "permissions": {"allow": [f"mcp({SERVER}/*)"],
+                                "deny": ["command(*)", "write_file(*)", "read_url(*)", "execute_url(*)"]}}
+AGY_TROUBLE = {
+    "login": re.compile(r"(?i)authentication required|not signed in|unauthenticated|sign in again|please sign in|"
+                        r"login required|reauthenticate|invalid_grant"),
+    "limit": re.compile(r"(?i)resource_exhausted|quota exceeded|exceeded your|rate limit|usage limit|limit reached|"
+                        r"out of credits"),
+}
+AGY_PAUSE = {
+    "missing": ("Paused: Antigravity's command line (agy) wasn't found on this computer. Install it "
+                "(antigravity.google/download), sign in once by running agy, then press Resume."),
+    "login": ("Paused: Antigravity isn't signed in. In Settings → Script writer, press Sign in to Antigravity and "
+              "finish in the browser, then press Resume."),
+    "limit": ("Paused: your Google AI plan's usage limit was reached ({detail}). Press Resume once it resets, or "
+              "switch writers in Settings → Script writer."),
+}
+
 RUNS: dict[str, "Run"] = {}  # run id -> run, the latest few kept so late agents still hear how it ended
 _status = {"at": 0.0, "value": None}
+_agy_status = {"at": 0.0, "value": None}
+
+
+def agent_writer(settings: dict) -> bool:
+    """Whether the project's script writer is one whose agents work through this module."""
+    return settings.get("llm_provider") in WRITERS
 
 
 class AgentGone(Exception):
@@ -163,6 +201,203 @@ def app_url() -> str:
         return f"http://{info.get('host') or '127.0.0.1'}:{int(info['port'])}"
     except (OSError, ValueError, KeyError) as e:
         raise RuntimeError("The app's address isn't known (data\\app.json): start Recap Studio first.") from e
+
+
+# ---- the agy command (Antigravity) -------------------------------------------------------
+
+def find_agy() -> str | None:
+    """agy: on PATH, or where Google's installer puts it (Windows: %LOCALAPPDATA%\\agy\\bin)."""
+    found = shutil.which("agy")
+    if found:
+        return found
+    home = Path.home()
+    if system.WINDOWS:
+        local = Path(os.environ.get("LOCALAPPDATA") or home / "AppData" / "Local")
+        places = [local / "agy" / "bin" / "agy.exe"]
+    else:
+        places = [home / ".local/bin/agy", home / ".agy/bin/agy", Path("/usr/local/bin/agy")]
+    return next((str(p) for p in places if p.is_file()), None)
+
+
+def _agy_env() -> dict:
+    """agy's environment: the member's own (on Linux without what the AppImage's Python set for itself)."""
+    return dict(os.environ) if system.WINDOWS else system.outside_env()
+
+
+def _agy(cli, *args, timeout=60) -> subprocess.CompletedProcess:
+    return subprocess.run([cli, *args], capture_output=True, text=True, encoding="utf-8", errors="replace",
+                          timeout=timeout, env=_agy_env(), stdin=subprocess.DEVNULL, creationflags=NO_WINDOW)
+
+
+def parse_agy_usage(text: str) -> list[dict]:
+    """`agy usage`: one line per limit, tab-separated: who (Gemini Models), which limit, how much is left, when it
+    resets."""
+    out = []
+    for line in text.splitlines():
+        parts = [x.strip() for x in line.split("\t")]
+        if len(parts) >= 3 and parts[2].endswith("%"):
+            out.append({"models": parts[0], "limit": parts[1], "left": parts[2],
+                        "resets": parts[3] if len(parts) > 3 else ""})
+    return out
+
+
+def parse_agy_models(text: str) -> list[dict]:
+    """`agy models`: one model a line, its id and its name, tab-separated."""
+    out = []
+    for line in text.splitlines():
+        parts = [x.strip() for x in line.split("\t")]
+        if len(parts) >= 2 and parts[0] and " " not in parts[0]:
+            out.append({"id": parts[0], "name": parts[1]})
+    return out
+
+
+def agy_status(refresh: bool = False) -> dict:
+    """Whether agy is on this computer and signed in, its models and what's left of the plan's limits (asked at
+    most once a minute unless refresh). Signed in is when `agy usage` answers: it needs the account."""
+    if not refresh and _agy_status["value"] and time.time() - _agy_status["at"] < 60:
+        return _agy_status["value"]
+    cli = find_agy()
+    out = {"found": bool(cli), "path": cli or "", "version": "", "logged_in": False, "models": [], "usage": [],
+           "skill": SKILL.is_dir()}
+    if cli:
+        try:
+            r = _agy(cli, "--version", timeout=30)
+            out["version"] = (r.stdout.strip().split() or [""])[-1]
+            r = _agy(cli, "usage")
+            out["usage"] = parse_agy_usage(r.stdout)
+            out["logged_in"] = r.returncode == 0 and bool(out["usage"])
+            if out["logged_in"]:
+                out["models"] = parse_agy_models(_agy(cli, "models").stdout)
+            else:
+                out["error"] = (r.stderr or r.stdout).strip()[-300:]
+        except (OSError, subprocess.SubprocessError) as e:
+            out["error"] = str(e)[:200]
+    _agy_status.update(at=time.time(), value=out)
+    return out
+
+
+def agy_login() -> dict:
+    """Open a console window (a terminal on Linux) running agy, which asks how to sign in (Google OAuth opens the
+    browser). It starts in an empty folder of the app's, so it asks to trust nothing of the member's."""
+    cli = find_agy()
+    if not cli:
+        raise RuntimeError("Antigravity's command line (agy) wasn't found on this computer.")
+    folder = store.DATA_ROOT / "antigravity"
+    folder.mkdir(parents=True, exist_ok=True)
+    started = not system.SERVER and system.in_terminal([cli], env=_agy_env(), cwd=folder)
+    _agy_status["value"] = None
+    return {"started": started, "command": f'"{cli}"' if " " in cli else cli}
+
+
+def write_agy_files(folder: Path, brief: str, url: str, headers: dict):
+    """What an agy agent works from, in its run's folder (its workspace): the app's MCP server, the recap-writer
+    agent (only reading files; the brief as its instructions) and the run's own settings (AGY_SETTINGS)."""
+    agents = folder / ".agents" / "agents"
+    agents.mkdir(parents=True, exist_ok=True)
+    server = {"serverUrl": url, **({"headers": headers} if headers else {})}
+    (folder / ".agents" / "mcp_config.json").write_text(json.dumps({"mcpServers": {SERVER: server}}, indent=1),
+                                                         encoding="utf-8")
+    head = ["---", f"name: {AGY_AGENT}",
+            'description: "Answers Recap Studio\'s requests through its MCP tools, reading the files they name."',
+            f"tools: [{', '.join(AGY_TOOLS)}]", "subagent: false", "---", ""]
+    (agents / f"{AGY_AGENT}.md").write_text("\n".join(head) + "\n" + brief, encoding="utf-8")
+    (folder / "agy_settings.json").write_text(json.dumps(AGY_SETTINGS, indent=1), encoding="utf-8")
+
+
+AGY_PAINTER = "recap-painter"
+PAINTER_BRIEF = """You redraw YouTube thumbnails for Recap Studio, the user's app that turns comics into narrated recap \
+videos.
+
+1. Open every picture the request names with view_file: the thumbnail first, then the comic's pictures it was made from.
+2. Make one picture with your image tool (generate_image), as the request asks, with those pictures as its references.
+3. Reply with the full path of the picture you made, alone on the last line.
+
+Make exactly one picture. Don't do anything else.
+"""
+AGY_IMAGES = (".jpg", ".jpeg", ".png", ".webp")
+
+
+def agy_redraw(project: dict, prompt: str, images: list[bytes]) -> bytes:
+    """Redraw with AI through Antigravity (youtube.redraw): one agy agent, allowed only to open files and use its
+    image tool (Google's Nano Banana, on the user's Google AI plan), opens the thumbnail and its pictures in a folder of
+    the project's and makes one picture, which agy keeps with the conversation (~\\.gemini\\antigravity-cli\\brain\\<id>).
+    Returns its file's bytes; raises RuntimeError saying why there's none."""
+    st = agy_status(refresh=True)
+    if not st["found"]:
+        raise RuntimeError("Antigravity's command line (agy) wasn't found on this computer")
+    if not st["logged_in"]:
+        raise RuntimeError("Antigravity isn't signed in: Settings → Script writer → Antigravity → Sign in to Antigravity")
+    folder = store.project_dir(project["id"]) / "claude_code" / (time.strftime("%Y%m%d-%H%M%S") + "-redraw")
+    agents = folder / ".agents" / "agents"
+    agents.mkdir(parents=True, exist_ok=True)
+    names = []
+    for i, data in enumerate(images):
+        names.append("thumbnail.jpg" if i == 0 else f"picture_{i}.jpg")
+        (folder / names[-1]).write_bytes(data)
+    head = ["---", f"name: {AGY_PAINTER}", 'description: "Redraws Recap Studio\'s YouTube thumbnail with the image tool."',
+            "tools: [view_file, generate_image]", "subagent: false", "---", ""]
+    (agents / f"{AGY_PAINTER}.md").write_text("\n".join(head) + "\n" + PAINTER_BRIEF, encoding="utf-8")
+    (folder / "agy_settings.json").write_text(json.dumps(AGY_SETTINGS, indent=1), encoding="utf-8")
+    request = (f"{prompt}\n\nIn this folder: the thumbnail, {names[0]}"
+               + (f", and the comic's pictures it was made from, {', '.join(names[1:])}" if names[1:] else "")
+               + ". Open each with view_file first, then make the picture with generate_image.")
+    started = time.time()
+    try:
+        r = subprocess.run([st["path"], "-p", request, "--agent", AGY_PAINTER, "--settings",
+                            str(folder / "agy_settings.json"), "--disable-slash-commands", "--output-format", "json",
+                            "--print-timeout", "6m"], cwd=folder, capture_output=True, text=True, encoding="utf-8",
+                           errors="replace", timeout=420, env=_agy_env(), stdin=subprocess.DEVNULL,
+                           creationflags=NO_WINDOW)
+    except subprocess.TimeoutExpired as e:
+        raise RuntimeError("Antigravity took over 7 minutes to draw it") from e
+    (folder / "agent.log").write_text(f"{r.stdout}\n--- stderr\n{r.stderr}", encoding="utf-8")
+    try:
+        data = json.loads(r.stdout)
+    except ValueError:
+        data = {}
+    said = str(data.get("response") or "")
+    trouble = next((k for k, rx in AGY_TROUBLE.items() if rx.search(f"{said}\n{r.stderr}"[-3000:])), None)
+    if trouble == "login":
+        raise RuntimeError("Antigravity isn't signed in: Settings → Script writer → Antigravity → Sign in to Antigravity")
+    if trouble == "limit":
+        raise RuntimeError(f"your Google AI plan's usage limit was reached ({(r.stderr or said)[-160:].strip()})")
+    picture = _agy_picture(said, str(data.get("conversation_id") or ""), started)
+    if picture is None:
+        why = (data.get("error") or said or r.stderr or "no answer").strip()
+        raise RuntimeError(f"Antigravity answered without a picture: {str(why)[-300:]}")
+    return picture.read_bytes()
+
+
+def _agy_picture(said: str, conversation: str, since: float) -> "Path | None":
+    """The picture an agy run made: the path its answer gives, or the newest picture in its conversation's folder;
+    only a picture under ~\\.gemini made since the run started (never any other file an answer might name)."""
+    home = (Path.home() / ".gemini").resolve()
+
+    def ok(p: Path) -> bool:
+        try:
+            p = p.resolve()
+            return (p.is_file() and p.suffix.lower() in AGY_IMAGES and p.is_relative_to(home)
+                    and p.stat().st_mtime >= since - 5)
+        except (OSError, ValueError):
+            return False
+    path = r"[A-Za-z]:[\\/][^\s`'\"<>|*?]+" if system.WINDOWS else r"/[^\s`'\"<>|*?]+"
+    for m in re.findall(path, re.sub(r"file://(?=/)", "", said)):  # (a file:/// link's "file:" isn't a drive)
+        p = Path(m.rstrip(").,;"))
+        if ok(p):
+            return p
+    if conversation and re.fullmatch(r"[\w-]+", conversation):
+        found = [p for p in (home / "antigravity-cli" / "brain" / conversation).glob("*") if ok(p)]
+        if found:
+            return max(found, key=lambda p: p.stat().st_mtime)
+    return None
+
+
+def agy_model_name(model: str) -> str:
+    """A model's name as agy lists it ("Gemini 4 Neon (High)"); its id when the list isn't known yet."""
+    if not model:
+        return "agy's default"
+    known = {m["id"]: m["name"] for m in (_agy_status["value"] or {}).get("models", [])}
+    return known.get(model, model)
 
 
 # ---- requests ----------------------------------------------------------------------
@@ -302,8 +537,16 @@ class Run:
         self.job, self.pid, self.launch, self.kind = job, project["id"], launch, kind
         self.series = project["name"].strip()
         s = project["settings"]
-        self.model = s.get("claude_code_model") or "opus"
-        self.label = f"Claude Code ({dict(MODELS).get(self.model, self.model)})"
+        # (a Claude Code session's own agents, launch False, are Claude Code's whatever the project's writer)
+        self.agy = launch and s.get("llm_provider") == "antigravity"
+        if self.agy:
+            self.model = s.get("antigravity_model") or ""  # "": agy's own default
+            self.label = f"Antigravity ({agy_model_name(self.model)})"
+            self.trouble, self.pause, self.read_with = AGY_TROUBLE, AGY_PAUSE, "your view_file tool"
+        else:
+            self.model = s.get("claude_code_model") or "opus"
+            self.label = f"Claude Code ({dict(MODELS).get(self.model, self.model)})"
+            self.trouble, self.pause, self.read_with = TROUBLE, PAUSE, "the Read tool"
         self.id = time.strftime("%Y%m%d-%H%M%S") + ("" if kind == "script" else "-" + kind)
         self.dir = store.project_dir(self.pid) / "claude_code" / self.id
         self.dir.mkdir(parents=True, exist_ok=True)
@@ -321,38 +564,52 @@ class Run:
     # -- agents ----------------------------------------------------------------------
 
     def ready(self, brief: str):
-        """Find Claude Code and check it's logged in (pausing the job until it is), then write the agents' brief
-        and MCP settings."""
+        """Find the writer's command and check it's signed in (pausing the job until it is), then write the agents'
+        brief and MCP settings into the run's folder."""
         while True:
-            st = status(refresh=True)
+            st = agy_status(refresh=True) if self.agy else status(refresh=True)
             if not st["found"]:
-                pipeline.pause_for(self.job, PAUSE["missing"])
+                pipeline.pause_for(self.job, self.pause["missing"])
             elif not st["logged_in"]:
-                pipeline.pause_for(self.job, PAUSE["login"])
+                pipeline.pause_for(self.job, self.pause["login"])
             else:
                 break
         self.cli = st["path"]
-        (self.dir / "brief.md").write_text(brief, encoding="utf-8")
+        if self.agy:
+            self.label = f"Antigravity ({agy_model_name(self.model)})"  # (the model list is known now)
         # (a server's /mcp needs its API key, like any other program's request)
-        mcp_server = {"type": "http", "url": app_url() + "/mcp",
-                      **({"headers": {"X-Api-Key": auth.api_key()}} if system.SERVER else {})}
+        headers = {"X-Api-Key": auth.api_key()} if system.SERVER else {}
+        if self.agy:
+            write_agy_files(self.dir, brief, app_url() + "/mcp", headers)
+            return
+        (self.dir / "brief.md").write_text(brief, encoding="utf-8")
+        mcp_server = {"type": "http", "url": app_url() + "/mcp", **({"headers": headers} if headers else {})}
         (self.dir / "mcp.json").write_text(json.dumps({"mcpServers": {SERVER: mcp_server}}, indent=1), encoding="utf-8")
 
+    def command(self, prompt: str) -> list[str]:
+        """The command line that starts an agent: Claude Code with only the Read tool and this app's MCP tools, or
+        agy as the run folder's recap-writer agent (only reading files, and the app's tools) on this run's settings."""
+        if self.agy:
+            return [self.cli, "-p", prompt, "--agent", AGY_AGENT, "--settings", str(self.dir / "agy_settings.json"),
+                    *(["--model", self.model] if self.model else []),
+                    "--disable-slash-commands", "--output-format", "text", "--print-timeout", "0"]
+        return [self.cli, "-p", prompt, "--model", self.model, "--tools", "Read",
+                "--allowedTools", f"Read,mcp__{SERVER}", "--permission-mode", "dontAsk",
+                "--mcp-config", str(self.dir / "mcp.json"), "--strict-mcp-config",
+                "--append-system-prompt-file", str(self.dir / "brief.md"),
+                "--disable-slash-commands", "--no-session-persistence", "--output-format", "text"]
+
     def _launch(self, ch: Chapter):
-        """Start a fresh agent for this chapter: Claude Code with only the Read tool and this app's MCP tools."""
+        """Start a fresh agent for this chapter (or job), in the run's folder."""
         ch.launches += 1
         log = self.dir / f"agent_{slug(ch.name)}_{ch.launches}.log"
         what = "Your chapter" if self.kind == "script" else "Your job"
         prompt = (f'{what}: "{ch.name}" of "{self.series}". Your instructions say how to work: start by calling '
                   f'the {SERVER} tool next_request with chapter "{ch.name}".')
-        cmd = [self.cli, "-p", prompt, "--model", self.model, "--tools", "Read",
-               "--allowedTools", f"Read,mcp__{SERVER}", "--permission-mode", "dontAsk",
-               "--mcp-config", str(self.dir / "mcp.json"), "--strict-mcp-config",
-               "--append-system-prompt-file", str(self.dir / "brief.md"),
-               "--disable-slash-commands", "--no-session-persistence", "--output-format", "text"]
         with open(log, "wb") as f:
-            ch.proc = subprocess.Popen(cmd, cwd=self.dir, stdout=f, stderr=subprocess.STDOUT,
-                                       stdin=subprocess.DEVNULL, env=_env(), creationflags=NO_WINDOW)
+            ch.proc = subprocess.Popen(self.command(prompt), cwd=self.dir, stdout=f, stderr=subprocess.STDOUT,
+                                       stdin=subprocess.DEVNULL, env=_agy_env() if self.agy else _env(),
+                                       creationflags=NO_WINDOW)
         ch.logs.append(log)
 
     def _said(self, ch: Chapter) -> str:
@@ -367,12 +624,12 @@ class Run:
         if not self.launch or ch.proc is None or ch.proc.poll() is None:
             return
         said = self._said(ch)
-        trouble = next((k for k, rx in TROUBLE.items() if rx.search(said[-2000:])), None)
+        trouble = next((k for k, rx in self.trouble.items() if rx.search(said[-2000:])), None)
         if trouble:
-            pipeline.pause_for(self.job, PAUSE[trouble].format(detail=said[-160:].strip()))
+            pipeline.pause_for(self.job, self.pause[trouble].format(detail=said[-160:].strip()))
             ch.launches = 0  # not the agent's fault
             if trouble == "login":
-                self.cli = status(refresh=True)["path"] or self.cli
+                self.cli = (agy_status if self.agy else status)(refresh=True)["path"] or self.cli
         elif ch.launches >= 2:
             raise AgentGone(f"its agent stopped before finishing, twice: {said[-300:] or 'no output'}")
         with self.lock:  # the new agent gets what the old one had, from the start
@@ -440,7 +697,7 @@ class Run:
                 on_sheet.setdefault(x, i)
         where = re.search(r"pieces from (.*), in reading order\.", head)
         cover = "cover" in params["output_config"]["format"]["schema"]["properties"]  # a YouTube-safe project
-        r.reading = (f"Read these with the Read tool, every one:\n- the request: {r.folder / 'prompt.md'}\n"
+        r.reading = (f"Read these with {self.read_with}, every one:\n- the request: {r.folder / 'prompt.md'}\n"
                      f"- the instructions (the system prompt): {system}\n- the pictures, in {r.folder}: "
                      + ", ".join(names) + ". Each piece is labelled P<number> in red above it; a tall piece "
                      "continues in the next column.\nThen answer with submit_answer (request " + json.dumps(r.id) + ").")
@@ -503,7 +760,7 @@ class Run:
         lines += ["---", "", f"Answer: call submit_answer with request {json.dumps(r.id)} and your answer, a JSON "
                   f"object in this shape (JSON schema):", "", json.dumps(schema, indent=1)]
         (r.folder / "prompt.md").write_text("\n".join(lines), encoding="utf-8")
-        r.reading = (f"Read these with the Read tool, every one:\n- the request: {r.folder / 'prompt.md'}\n"
+        r.reading = (f"Read these with {self.read_with}, every one:\n- the request: {r.folder / 'prompt.md'}\n"
                      f"- the instructions (the system prompt): {r.folder / 'system.md'}\n"
                      + (f"- the pictures, in {r.folder}: {', '.join(names)}\n" if names else "")
                      + f"Then answer with submit_answer (request {json.dumps(r.id)}).")
@@ -772,7 +1029,8 @@ def write_script(job, p):
     opts = job.get("options") or {}
     s = p["settings"]
     launch = opts.get("agents", "app") != "session"
-    workers = max(1, min(8, int(opts.get("workers") or s.get("claude_code_workers") or 4)))
+    own = "antigravity_workers" if s.get("llm_provider") == "antigravity" and launch else "claude_code_workers"
+    workers = max(1, min(8, int(opts.get("workers") or s.get(own) or 4)))
     todo = plan(job, p)
     if not todo:
         return pipeline._nothing_to_do(job, "all scenes already have narration")

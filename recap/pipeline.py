@@ -591,9 +591,9 @@ def run_translate(job):
     chapters = [c for c in _chapters(job, p) if any(x["chapter"] == c["id"] for x in targets)]
     label = naming.writer_label(s)
     ask = None
-    if s.get("llm_provider") == "claude_code":
-        from . import claude_code
-        ask = claude_code.TranslateAsker(job, p)  # one Claude Code agent translates every chapter
+    from . import claude_code
+    if claude_code.agent_writer(s):
+        ask = claude_code.TranslateAsker(job, p)  # one agent (Claude Code or Antigravity) translates every chapter
     missed, ok = 0, False
     try:
         for ci, c in enumerate(chapters):
@@ -858,9 +858,9 @@ def run_script(job):
     _credits_hold(job)
     p = store.load(job["project"])
     _Ahead.begin(job, p)  # (Make the recap: chapters voiced and rendered as the online writer finishes them)
-    if p["settings"].get("llm_provider") == "claude_code" or job.get("options", {}).get("agents"):
-        from . import claude_code  # Claude Code's agents, on the user's Claude plan
-        return claude_code.write_script(job, p)
+    from . import claude_code
+    if claude_code.agent_writer(p["settings"]) or job.get("options", {}).get("agents"):
+        return claude_code.write_script(job, p)  # agents on the user's plan: Claude Code's, or Antigravity's
     if p["settings"].get("llm_provider") == "claude":
         return _script_claude(job, p)
     if p["settings"].get("llm_provider") in cloud.PROVIDERS:
@@ -1442,7 +1442,7 @@ class _Ahead:
     def begin(cls, job, p):
         """For a script job that voices too (Make the recap, Continue), with an online writer and chapters to write."""
         s = p["settings"]
-        online = (s.get("llm_provider") in ("claude", "claude_code") or s.get("llm_provider") in cloud.PROVIDERS
+        online = (s.get("llm_provider") in ("claude", "claude_code", "antigravity") or s.get("llm_provider") in cloud.PROVIDERS
                   or (job.get("options") or {}).get("agents"))
         if not online or job["only"] or "audio" not in job["steps"] or job["id"] in _AHEAD:
             return
@@ -2217,8 +2217,8 @@ def _suggest_names(job, p) -> tuple[int, int, str]:
     """Fill in the scan's open groups' suggestions: (how many got a name, how many were asked about, by whom)."""
     pid = p["id"]
     report = lambda fraction, message: job.update(progress=fraction, message=message)  # noqa: E731
-    if p["settings"].get("llm_provider") == "claude_code":  # one Claude Code agent answers
-        from . import claude_code
+    from . import claude_code
+    if claude_code.agent_writer(p["settings"]):  # one agent answers (Claude Code or Antigravity)
         ask = claude_code.NameAsker(job, p)
         try:
             sid, found, label = naming.suggest(p, report, ask=ask)
@@ -2276,10 +2276,10 @@ def run_title(job):
 
 def _suggest_title(job, p) -> dict:
     job["message"] = f"Suggesting a title with {naming.writer_label(p['settings'])}"
-    if p["settings"].get("llm_provider") != "claude_code":
-        return youtube.suggest(p)
     from . import claude_code
-    ask = claude_code.TitleAsker(job, p)  # one Claude Code agent answers
+    if not claude_code.agent_writer(p["settings"]):
+        return youtube.suggest(p)
+    ask = claude_code.TitleAsker(job, p)  # one agent answers (Claude Code or Antigravity)
     try:
         found = youtube.suggest(p, ask=ask)
     except BaseException:

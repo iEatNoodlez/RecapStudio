@@ -760,6 +760,8 @@ REDRAW = {  # the services that can paint it, on the same keys as the script wri
     "gemini": {"name": "Google Gemini", "default_model": "gemini-nano-banana-2.1",
                "url": "https://generativelanguage.googleapis.com/v1beta/interactions"},
     "openrouter": {"name": "OpenRouter", "default_model": "", "url": "https://openrouter.ai/api/v1/images"},
+    # Google's agy command line on the user's Google AI plan: its image tool, Nano Banana (claude_code.agy_redraw)
+    "antigravity": {"name": "Antigravity", "default_model": "", "url": ""},
 }
 REDRAW_TIMEOUT = (30, 300)
 REDRAW_PROMPT = """Redraw this YouTube thumbnail (the first image) as one polished, high-detail anime \
@@ -780,6 +782,8 @@ def redraw_setup(settings) -> tuple[str, str]:
     provider = settings.get("redraw_provider") or ""
     if provider not in REDRAW:
         raise RuntimeError("Choose a service for Redraw with AI in Settings → Thumbnail redraw")
+    if provider == "antigravity":  # no key: agy's own sign-in, checked when it's asked (claude_code.agy_redraw)
+        return provider, "Nano Banana"
     if not cloud.has_key(provider):
         raise RuntimeError(f"Add your {REDRAW[provider]['name']} key in Settings → Thumbnail redraw")
     model = (settings.get("redraw_model") or REDRAW[provider]["default_model"]).strip()
@@ -790,6 +794,8 @@ def redraw_setup(settings) -> tuple[str, str]:
 
 def image_models(provider: str) -> list[dict]:
     """The service's models that make pictures: [{"id", "name"}], Google's first."""
+    if provider == "antigravity":  # agy's image tool has one model
+        return []
     if provider == "gemini":
         data = cloud._call("gemini", "GET", "/models", timeout=cloud.QUICK).get("data", [])
         ids = [str(m.get("id", "")).removeprefix("models/") for m in data]
@@ -829,7 +835,11 @@ def redraw(project: dict) -> dict:
         series=project["name"].strip(), words=", ".join(words),
         split=(" Where it's two pictures side by side, keep them as a split screen, or join them into one scene if "
                "they happen in the same place." if len(yt.get("pictures") or []) > 1 else ""))
-    raw = _redraw_request(provider, model, prompt, images)
+    if provider == "antigravity":
+        from . import claude_code
+        raw = claude_code.agy_redraw(project, prompt, images)
+    else:
+        raw = _redraw_request(provider, model, prompt, images)
     out = d / "output" / "thumbnail_ai.jpg"
     out.parent.mkdir(exist_ok=True)
     ImageOps.fit(Image.open(io.BytesIO(raw)).convert("RGB"), (W, H), Image.LANCZOS).save(out, quality=92)

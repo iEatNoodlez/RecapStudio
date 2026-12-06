@@ -645,7 +645,7 @@ def prompt_preview(pid: str):
     """What the model receives first: the first batch of scenes (Ollama) or of a chapter (Claude)."""
     p = _project(pid)
     s = p["settings"]
-    if s.get("llm_provider") in ("claude", "claude_code", *cloud.PROVIDERS):  # a whole chapter per request
+    if s.get("llm_provider") in ("claude", "claude_code", "antigravity", *cloud.PROVIDERS):  # a whole chapter per request
         chapter = p["chapters"][0]["name"] if p["chapters"] else "the first chapter"
         pieces = [x for x in p["panels"] if x.get("enabled", True) and p["chapters"]
                   and x["chapter"] == p["chapters"][0]["id"]]
@@ -1963,6 +1963,21 @@ def check_claude_key():
 @app.get("/api/claude-code")
 def claude_code_status(refresh: bool = False):
     return claude_code.status(refresh)
+
+
+# ---- Antigravity as the script writer (claude_code.py): Google's agy command line, on the user's Google AI plan ----
+
+@app.get("/api/antigravity")
+def antigravity_status(refresh: bool = False):
+    return claude_code.agy_status(refresh)
+
+
+@app.post("/api/antigravity/login")
+def antigravity_login():
+    try:
+        return claude_code.agy_login()
+    except RuntimeError as e:
+        raise HTTPException(404, str(e))
 
 
 # ---- fonts (fonts.py): Linux's stand-ins for Windows' fonts, and the open look-alikes to download ----

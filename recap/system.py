@@ -232,11 +232,11 @@ TERMINALS = [
 ]
 
 
-def in_terminal(cmd: list[str], env: dict | None = None) -> bool:
+def in_terminal(cmd: list[str], env: dict | None = None, cwd=None) -> bool:
     """Run a command where the member can see it and type: a console window on Windows, a terminal elsewhere. False
-    when no terminal was found (the app then shows the command to run)."""
+    when no terminal was found (the app then shows the command to run). cwd: the folder it starts in."""
     if WINDOWS:
-        subprocess.Popen(cmd, env=env, creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0))
+        subprocess.Popen(cmd, env=env, cwd=cwd, creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0))
         return True
     env = {**outside_env(), **({} if env is None else {k: v for k, v in env.items() if not k.startswith("PYTHON")})}
     # the terminal closes when the command ends: wait for Enter first, so its last words can be read
@@ -245,7 +245,7 @@ def in_terminal(cmd: list[str], env: dict | None = None) -> bool:
         found = shutil.which(name)
         if found:
             try:
-                subprocess.Popen([found, *before, "bash", "-c", script], env=env, stdin=subprocess.DEVNULL,
+                subprocess.Popen([found, *before, "bash", "-c", script], env=env, cwd=cwd, stdin=subprocess.DEVNULL,
                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
                 return True
             except OSError:

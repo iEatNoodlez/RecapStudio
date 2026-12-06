@@ -404,7 +404,7 @@
         <span class="hint">Who writes the narration, suggests titles and names the characters. One for every project.</span>
         <div id="writer-cards" class="gs-cards" role="radiogroup" aria-label="Writer"></div>
         <label class="writer-select-row">Writer
-          <select data-key="llm_provider"><option value="ollama">Local model (Ollama)</option><option value="claude">Claude (Anthropic API, whole chapter at once)</option><option value="claude_code">Claude Code (your Claude plan, an agent per chapter)</option><option value="openrouter">OpenRouter (many companies' models, one key)</option><option value="gemini">Google Gemini</option><option value="deepseek">DeepSeek</option><option value="groq">Groq</option><option value="mistral">Mistral</option></select></label>
+          <select data-key="llm_provider"><option value="ollama">Local model (Ollama)</option><option value="claude">Claude (Anthropic API, whole chapter at once)</option><option value="claude_code">Claude Code (your Claude plan, an agent per chapter)</option><option value="antigravity">Antigravity (your Google AI plan, an agent per chapter)</option><option value="openrouter">OpenRouter (many companies' models, one key)</option><option value="gemini">Google Gemini</option><option value="deepseek">DeepSeek</option><option value="groq">Groq</option><option value="mistral">Mistral</option></select></label>
         <div class="claude-only">
           <label>Claude model <select data-key="claude_model" id="claude-model-select"></select></label>
           <span id="claude-model-note" class="hint"></span>
@@ -442,6 +442,22 @@
           <label>Model <select data-key="claude_code_model"><option value="opus">Opus (the best writer)</option><option value="sonnet">Sonnet (faster, uses less of your plan)</option></select></label>
           <label>Chapters at once <input data-key="claude_code_workers" type="number" min="1" max="8"></label>
           <span class="hint">A first narration still finishes chapters in order: each agent drafts from the pictures, then gets the story so far once the chapter before it is saved.</span>
+        </div>
+        <div class="antigravity-only">
+          <span class="hint">Uses your Google AI plan through Antigravity's command line (agy), not API credit: Gemini, or Claude where your plan has it. For each chapter the app starts a fresh agy agent that reads every picture, a few chapters at a time, and saves its answers as it would Claude's. The agents follow the brief in the recap-studio-narration skill. Suggest names, titles and translations use it too.</span>
+          <div class="key-box">
+            <span class="field-head">Antigravity</span>
+            <div id="ag-status" class="muted"></div>
+            <div id="ag-usage" class="muted"></div>
+            <div class="key-row">
+              <button id="ag-login" type="button" class="ghost small">Sign in to Antigravity</button>
+              <button id="ag-check" type="button" class="ghost small">Check again</button>
+            </div>
+            <span class="hint">Signing in opens a window that asks how: pick Google OAuth and finish in your browser. agy keeps the sign-in on this PC; the app never sees it.</span>
+          </div>
+          <label>Model <select data-key="antigravity_model" id="ag-model-select"><option value="">agy's own default</option></select></label>
+          <label>Chapters at once <input data-key="antigravity_workers" type="number" min="1" max="8"></label>
+          <span class="hint">Each agent may only read its request's files and use Recap Studio's tools: no commands, no writing files, no web. That's set for each run, so your own agy settings stay as they are.</span>
         </div>
         <div class="cloud-only">
           <label>Service
@@ -580,7 +596,8 @@
       </fieldset>
       <fieldset id="redraw-box">
         <legend>Thumbnail redraw</legend>
-        <label>Service <select data-key="redraw_provider"><option value="">Off</option><option value="gemini">Google Gemini (Nano Banana)</option><option value="openrouter">OpenRouter (many image models, one key)</option></select></label>
+        <label>Service <select data-key="redraw_provider"><option value="">Off</option><option value="gemini">Google Gemini (Nano Banana)</option><option value="openrouter">OpenRouter (many image models, one key)</option><option value="antigravity">Antigravity (Nano Banana, on your Google AI plan)</option></select></label>
+        <div id="redraw-agy" class="muted" hidden></div>
         <div id="redraw-opts">
           <label>Model <input id="redraw-model" data-key="redraw_model" list="redraw-model-list" spellcheck="false" autocomplete="off">
             <datalist id="redraw-model-list"></datalist></label>
@@ -600,7 +617,7 @@
             <span class="hint" id="redraw-key-hint"></span>
           </div>
         </div>
-        <span class="hint">Redraw with AI (a project's Publish stage) sends the drawn thumbnail and its pictures to an image model, which repaints them as one glossy illustration like the big recap channels' thumbnails. A few cents a picture, billed by the service. Image models may decline racier scenes; the drawn thumbnail always stays.</span>
+        <span class="hint">Redraw with AI (a project's Publish stage) sends the drawn thumbnail and its pictures to an image model, which repaints them as one glossy illustration like the big recap channels' thumbnails. A few cents a picture, billed by the service; with Antigravity it comes out of your Google AI plan's limits instead (an agy agent allowed only to open the pictures and use its image tool). Image models may decline racier scenes; the drawn thumbnail always stays.</span>
       </fieldset>
       <fieldset id="reading-box">
         <legend>Reading comics</legend>
