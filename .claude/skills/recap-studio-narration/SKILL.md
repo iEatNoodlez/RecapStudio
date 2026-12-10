@@ -219,6 +219,8 @@ With the app closed (fork_bridge.py, only when the MCP tools aren't available):
 
 - `references/brief_template.md`: the per-chapter brief, with the user's settings.
 - `references/youtube_wording.md`: the sex-scene section and black boxes for a YouTube-safe project.
+- `references/grok_wording.md`: fuller wording for willing adult scenes, which the app adds after the sex-scene
+  section for Grok's agents (not for a YouTube-safe project); every age line and exception still holds.
 - `series/`: the filled-in briefs of series narrated before, by project id (`<project id>-<name>.md`); the
   app's own Claude Code writer uses a project's brief when it has one.
 

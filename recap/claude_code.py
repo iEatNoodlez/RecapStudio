@@ -19,6 +19,13 @@ run's folder holds them: .agents\\mcp_config.json (the app's MCP server), .agent
 allowed only to read files, with the brief as its instructions) and agy_settings.json (for this run only: the app's
 tools allowed; commands, writing files and the web denied; agy's Auto mode off). Nothing of the user's own agy
 settings is changed, and the app never touches agy's sign-in.
+
+Grok (Settings → Script writer → Grok) works the same way with xAI's Grok Build command line, `grok -p`, on the
+user's SuperGrok or X Premium+ plan. Its flags hold the lockdown for the run: only the read_file tool, the app's two
+writer tools allowed (anything else ends the run, as nobody is there to approve it), no subagents, web or memory.
+The app's MCP server comes from the run folder's recap-writer.md (an agent file, which needs no folder trust), and
+the environment turns off what grok would borrow from the user's Claude Code and Cursor setups (their MCP servers,
+hooks, skills and rules). Nothing of the user's own grok settings is changed, and the app never touches its sign-in.
 """
 import base64
 import json
@@ -71,8 +78,9 @@ PAUSE = {
               "writers in Settings → Script writer."),
 }
 
-# the writers whose agents work through this module: Claude Code, and Antigravity (Google's agy command line)
-WRITERS = ("claude_code", "antigravity")
+# the writers whose agents work through this module: Claude Code, Antigravity (Google's agy command line) and Grok
+# (xAI's grok command line)
+WRITERS = ("claude_code", "antigravity", "grok")
 AGY_AGENT = "recap-writer"
 AGY_TOOLS = ["view_file"]  # the request's files (list_dir is a name agy no longer uses); the app's MCP tools come from .agents\mcp_config.json
 # for one run only (--settings): the app's tools allowed without asking; commands, writing and the web denied (deny
@@ -95,10 +103,35 @@ AGY_PAUSE = {
     "limit": ("Paused: your Google AI plan's usage limit was reached ({detail}). Press Resume once it resets, or "
               "switch writers in Settings → Script writer."),
 }
+GROK_AGENT = "recap-writer"
+GROK_TOOLS = ["read_file"]  # the request's files; the app's tools come from the agent file's mcpServers
+# the app's tools an agent may call: a headless grok can't ask, so any other tool ends its run
+GROK_ALLOW = [f"MCPTool({SERVER}__next_request)", f"MCPTool({SERVER}__submit_answer)"]
+# what grok would otherwise take from the member's Claude Code and Cursor setups (MCP servers, hooks, skills, rules),
+# its memory across sessions, its managed MCP servers and its own update check: off for the app's runs
+GROK_RUN_ENV = {"GROK_MEMORY": "0", "GROK_MANAGED_MCPS_ENABLED": "0", "GROK_DISABLE_AUTOUPDATER": "1",
+                **{f"GROK_{v}_{c}_ENABLED": "0" for v in ("CLAUDE", "CURSOR")
+                   for c in ("AGENTS", "HOOKS", "MCPS", "RULES", "SKILLS")}}
+GROK_TROUBLE = {
+    # (signed out: "Not signed in. To authenticate without a browser, run: grok login --device-code")
+    "login": re.compile(r"(?i)not signed in|not authenticated|grok login|authentication failed|sign in again|"
+                        r"session expired|unauthorized"),
+    "limit": re.compile(r"(?i)rate limit|usage limit|limit reached|too many requests|quota|out of credits|"
+                        r"insufficient credits|resource.exhausted"),
+}
+GROK_PAUSE = {
+    "missing": ("Paused: Grok's command line (grok, xAI's Grok Build) wasn't found on this computer. Install it "
+                "(x.ai/cli), sign in once with grok login, then press Resume."),
+    "login": ("Paused: Grok isn't signed in. In Settings → Script writer, press Sign in to Grok and finish in the "
+              "browser, then press Resume."),
+    "limit": ("Paused: your Grok plan's usage limit was reached ({detail}). Press Resume once it resets, or switch "
+              "writers in Settings → Script writer."),
+}
 
 RUNS: dict[str, "Run"] = {}  # run id -> run, the latest few kept so late agents still hear how it ended
 _status = {"at": 0.0, "value": None}
 _agy_status = {"at": 0.0, "value": None}
+_grok_status = {"at": 0.0, "value": None}
 
 
 def agent_writer(settings: dict) -> bool:
@@ -400,6 +433,241 @@ def agy_model_name(model: str) -> str:
     return known.get(model, model)
 
 
+# ---- the grok command (Grok Build, xAI's) ------------------------------------------------------
+
+def grok_home() -> Path:
+    """grok's own folder: its sign-in, settings and sessions (GROK_HOME, else ~/.grok)."""
+    return Path(os.environ.get("GROK_HOME") or Path.home() / ".grok")
+
+
+def find_grok() -> str | None:
+    """grok: where xAI's installer puts it (~/.grok/bin), first, as another program called grok (a log tool on
+    Linux) may come first on PATH; else on PATH, if it's Grok Build's (asked when its status is)."""
+    exe = "grok.exe" if system.WINDOWS else "grok"
+    for p in (grok_home() / "bin" / exe, Path.home() / ".grok" / "bin" / exe):
+        if p.is_file():
+            return str(p)
+    return shutil.which("grok")
+
+
+def _grok_env() -> dict:
+    """grok's environment: the member's own (on Linux without what the AppImage's Python set for itself), with no
+    xAI API key (it runs on the member's grok.com sign-in, like Claude Code on the Claude plan) and GROK_RUN_ENV."""
+    env = dict(os.environ) if system.WINDOWS else system.outside_env()
+    env.pop("XAI_API_KEY", None)
+    return {**env, **GROK_RUN_ENV}
+
+
+def _grok(cli, *args, timeout=60) -> subprocess.CompletedProcess:
+    return subprocess.run([cli, *args], capture_output=True, text=True, encoding="utf-8", errors="replace",
+                          timeout=timeout, env=_grok_env(), stdin=subprocess.DEVNULL, creationflags=NO_WINDOW)
+
+
+def grok_model_label(model: str) -> str:
+    """A model's id as a name: grok-4.7-build-fast is Grok 4.7 Build Fast."""
+    return " ".join(w if any(c.isdigit() for c in w) else w.capitalize() for w in model.split("-")) or model
+
+
+def parse_grok_models(text: str) -> tuple[bool, list[dict]]:
+    """`grok models`: whether it's signed in ("You are logged in with grok.com." against "You are not
+    authenticated.") and the models, one a line ("  * grok-4.7 (default)", "  - grok-4.6")."""
+    signed_in = bool(re.search(r"(?im)^you are logged in\b", text))
+    models = []
+    for m in re.finditer(r"(?m)^\s*[*-]\s+([\w.:-]+)(\s+\(default\))?\s*$", text):
+        models.append({"id": m.group(1), "name": grok_model_label(m.group(1)), "default": bool(m.group(2))})
+    return signed_in, models
+
+
+def grok_status(refresh: bool = False) -> dict:
+    """Whether grok is on this computer and signed in, and its models (asked at most once a minute unless refresh).
+    `grok models` says which account it's signed in with, and lists that account's models."""
+    if not refresh and _grok_status["value"] and time.time() - _grok_status["at"] < 60:
+        return _grok_status["value"]
+    cli = find_grok()
+    out = {"found": False, "path": cli or "", "version": "", "logged_in": False, "models": [], "skill": SKILL.is_dir()}
+    if cli:
+        try:
+            r = _grok(cli, "--version", timeout=30)
+            m = re.match(r"\s*grok (\d[\w.-]*)", r.stdout)  # ("grok 1.0.104 (c886b8920efa)"; not another grok)
+            out["found"] = bool(m)
+            out["version"] = m.group(1) if m else ""
+            if m:
+                r = _grok(cli, "models")
+                signed_in, models = parse_grok_models(r.stdout)
+                out["logged_in"] = r.returncode == 0 and signed_in
+                if out["logged_in"]:
+                    out["models"] = models
+                else:
+                    out["error"] = (r.stderr or r.stdout).strip()[-300:]
+            else:
+                out["error"] = "The grok found isn't xAI's Grok Build: " + (r.stdout or r.stderr).strip()[:120]
+        except (OSError, subprocess.SubprocessError) as e:
+            out["error"] = str(e)[:200]
+    _grok_status.update(at=time.time(), value=out)
+    return out
+
+
+def grok_login() -> dict:
+    """Open a console window (a terminal on Linux) running `grok login`, which signs in to grok.com in the browser
+    (or shows a code to confirm there). It starts in an empty folder of the app's."""
+    cli = find_grok()
+    if not cli:
+        raise RuntimeError("Grok's command line (grok) wasn't found on this computer.")
+    folder = store.DATA_ROOT / "grok"
+    folder.mkdir(parents=True, exist_ok=True)
+    started = not system.SERVER and system.in_terminal([cli, "login"], env=_grok_env(), cwd=folder)
+    _grok_status["value"] = None
+    return {"started": started, "command": (f'"{cli}"' if " " in cli else cli) + " login"}
+
+
+def _grok_agent_file(path: Path, name: str, description: str, tools: list[str], brief: str,
+                     url: str = "", headers: dict | None = None):
+    """A grok agent definition: its name, its tools and (for a writer) the app's MCP server, the brief as its
+    instructions. (Strings go in as JSON, which YAML reads as double-quoted strings.)"""
+    head = ["---", f"name: {name}", f"description: {json.dumps(description)}", f"tools: {', '.join(tools)}"]
+    if url:
+        server = f"type: http, url: {json.dumps(url)}"
+        if headers:
+            server += ", headers: {" + ", ".join(f"{k}: {json.dumps(v)}" for k, v in headers.items()) + "}"
+        head += ["mcpServers:", f"  - {SERVER}: {{{server}}}"]
+    path.write_text("\n".join(head + ["---", ""]) + "\n" + brief, encoding="utf-8")
+
+
+def write_grok_files(folder: Path, brief: str, url: str, headers: dict):
+    """What a grok agent works from, in its run's folder: the recap-writer agent, with only the file reader and the
+    MCP tools' search and use (the app's tools, its MCP server named here), the brief as its instructions."""
+    _grok_agent_file(folder / f"{GROK_AGENT}.md", GROK_AGENT,
+                     "Answers Recap Studio's requests through its MCP tools, reading the files they name.",
+                     [*GROK_TOOLS, "search_tool", "use_tool"], brief, url, headers)
+
+
+GROK_PAINTER = "recap-painter"
+GROK_PAINTER_BRIEF = """You redraw YouTube thumbnails for Recap Studio, the user's app that turns comics into \
+narrated recap videos.
+
+1. Open every picture the request names with read_file: the thumbnail first, then the comic's pictures it was made from.
+2. Make one picture with image_edit, as the request asks, with those pictures as its references (their full paths).
+3. Reply with the full path of the picture image_edit saved, alone on the last line.
+
+Make exactly one picture. Don't do anything else.
+"""
+
+
+def grok_redraw(project: dict, prompt: str, images: list[bytes]) -> bytes:
+    """Redraw with AI through Grok (youtube.redraw): one grok agent with only read_file and image_edit (Grok
+    Imagine, on the member's Grok plan) opens the thumbnail and its pictures in a folder of the project's and makes
+    one picture, which grok keeps with its session (~\\.grok\\sessions\\<folder>\\<session>\\images). image_edit has
+    no permission rule of its own, so everything is allowed but the toolset is those two, with the shell, the web and
+    MCP tools denied besides. (Denying Edit or Write would deny image_edit too: it saves a file.) Returns the
+    picture's bytes; raises RuntimeError saying why there's none."""
+    st = grok_status(refresh=True)
+    if not st["found"]:
+        raise RuntimeError("Grok's command line (grok) wasn't found on this computer")
+    if not st["logged_in"]:
+        raise RuntimeError("Grok isn't signed in: Settings → Script writer → Grok → Sign in to Grok")
+    folder = store.project_dir(project["id"]) / "claude_code" / (time.strftime("%Y%m%d-%H%M%S") + "-redraw")
+    folder.mkdir(parents=True, exist_ok=True)
+    names = []
+    for i, data in enumerate(images):
+        names.append("thumbnail.jpg" if i == 0 else f"picture_{i}.jpg")
+        (folder / names[-1]).write_bytes(data)
+    _grok_agent_file(folder / f"{GROK_PAINTER}.md", GROK_PAINTER,
+                     "Redraws Recap Studio's YouTube thumbnail with the image tool.",
+                     ["read_file", "image_edit"], GROK_PAINTER_BRIEF)
+    request = (f"{prompt}\n\nIn this folder ({folder}): the thumbnail, {names[0]}"
+               + (f", and the comic's pictures it was made from, {', '.join(names[1:])}" if names[1:] else "")
+               + ". Open each with read_file first, then make the picture with image_edit (16:9), giving it their "
+                 "full paths.")
+    started = time.time()
+    cmd = [st["path"], "-p", request, "--cwd", str(folder), "--agent", str(folder / f"{GROK_PAINTER}.md"),
+           "--tools", "read_file,image_edit", "--allow", "*", "--deny", "Bash", "--deny", "WebFetch",
+           "--deny", "WebSearch", "--deny", "MCPTool(*)", "--no-subagents", "--disable-web-search", "--no-memory",
+           "--no-plan", "--max-turns", "10", "--output-format", "streaming-json"]
+    try:
+        r = subprocess.run(cmd, cwd=folder, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                           timeout=420, env=_grok_env(), stdin=subprocess.DEVNULL, creationflags=NO_WINDOW)
+    except subprocess.TimeoutExpired as e:
+        raise RuntimeError("Grok took over 7 minutes to draw it") from e
+    # (the events carry every picture it opened, as data: the log keeps the rest)
+    events = "\n".join(line if len(line) < 20000 else f"{line[:300]}… ({len(line)} characters: a picture's data, left out)"
+                       for line in r.stdout.splitlines())
+    (folder / "agent.log").write_text(f"{events}\n--- stderr\n{r.stderr}", encoding="utf-8")
+    said, session, failed = _grok_result(r.stdout)
+    trouble = next((k for k, rx in GROK_TROUBLE.items() if rx.search(f"{failed}\n{r.stderr}"[-3000:])), None)
+    if trouble == "login":
+        raise RuntimeError("Grok isn't signed in: Settings → Script writer → Grok → Sign in to Grok")
+    if trouble == "limit":
+        raise RuntimeError(f"your Grok plan's usage limit was reached ({(failed or r.stderr)[-160:].strip()})")
+    picture = _grok_picture(r.stdout, session, started)
+    if picture is None:
+        why = (failed or said or r.stderr or "no answer").strip()
+        raise RuntimeError(f"Grok answered without a picture: {why[-300:]}")
+    return picture.read_bytes()
+
+
+def _grok_events(stdout: str) -> list[dict]:
+    out = []
+    for line in stdout.splitlines():
+        if line.lstrip().startswith("{"):
+            try:
+                out.append(json.loads(line))
+            except ValueError:
+                pass
+    return out
+
+
+def _grok_result(stdout: str) -> tuple[str, str, str]:
+    """From a streaming-json run: its answer, its session id, and what it said went wrong (an error event's
+    message, or a refused tool's)."""
+    said, session, failed = "", "", ""
+    for e in _grok_events(stdout):
+        if e.get("type") == "result":
+            said = str(e.get("result") or "")
+            session = str(e.get("sessionId") or e.get("session_id") or "")
+        elif e.get("type") == "error":
+            failed = str(e.get("message") or "")
+    return said, session, failed
+
+
+GROK_IMAGES = (".jpg", ".jpeg", ".png", ".webp")
+
+
+def _grok_picture(stdout: str, session: str, since: float) -> "Path | None":
+    """The picture a grok run made: the path image_edit's result gives (in the run's events), or the newest picture
+    in its session's images folder; only a picture under grok's own folder made since the run started (never any other
+    file an answer might name)."""
+    home = grok_home().resolve()
+
+    def ok(p: Path) -> bool:
+        try:
+            p = p.resolve()
+            return (p.is_file() and p.suffix.lower() in GROK_IMAGES and p.is_relative_to(home)
+                    and p.stat().st_mtime >= since - 5)
+        except (OSError, ValueError):
+            return False
+    for e in _grok_events(stdout):
+        if e.get("type") != "tool_call_update":
+            continue
+        for c in e.get("content") or []:
+            text = ((c or {}).get("content") or {}).get("text") if isinstance(c, dict) else None
+            try:
+                path = json.loads(text).get("path") if text else None
+            except (ValueError, AttributeError):
+                path = None
+            if path and ok(Path(path)):
+                return Path(path)
+    if session and re.fullmatch(r"[\w-]+", session):
+        found = [p for p in (home / "sessions").glob(f"*/{session}/images/*") if ok(p)]
+        if found:
+            return max(found, key=lambda p: p.stat().st_mtime)
+    return None
+
+
+def grok_model_name(model: str) -> str:
+    """A model's name for labels ("Grok 4.7"); "grok's default" when none is set."""
+    return grok_model_label(model) if model else "grok's default"
+
+
 # ---- requests ----------------------------------------------------------------------
 
 def slug(name: str) -> str:
@@ -539,10 +807,15 @@ class Run:
         s = project["settings"]
         # (a Claude Code session's own agents, launch False, are Claude Code's whatever the project's writer)
         self.agy = launch and s.get("llm_provider") == "antigravity"
+        self.grok = launch and s.get("llm_provider") == "grok"
         if self.agy:
             self.model = s.get("antigravity_model") or ""  # "": agy's own default
             self.label = f"Antigravity ({agy_model_name(self.model)})"
             self.trouble, self.pause, self.read_with = AGY_TROUBLE, AGY_PAUSE, "your view_file tool"
+        elif self.grok:
+            self.model = s.get("grok_model") or ""  # "": grok's own default
+            self.label = f"Grok ({grok_model_name(self.model)})"
+            self.trouble, self.pause, self.read_with = GROK_TROUBLE, GROK_PAUSE, "your read_file tool"
         else:
             self.model = s.get("claude_code_model") or "opus"
             self.label = f"Claude Code ({dict(MODELS).get(self.model, self.model)})"
@@ -563,11 +836,15 @@ class Run:
 
     # -- agents ----------------------------------------------------------------------
 
+    def _status(self) -> dict:
+        """The writer's command line: where it is and whether it's signed in (asked afresh)."""
+        return (agy_status if self.agy else grok_status if self.grok else status)(refresh=True)
+
     def ready(self, brief: str):
         """Find the writer's command and check it's signed in (pausing the job until it is), then write the agents'
         brief and MCP settings into the run's folder."""
         while True:
-            st = agy_status(refresh=True) if self.agy else status(refresh=True)
+            st = self._status()
             if not st["found"]:
                 pipeline.pause_for(self.job, self.pause["missing"])
             elif not st["logged_in"]:
@@ -582,17 +859,26 @@ class Run:
         if self.agy:
             write_agy_files(self.dir, brief, app_url() + "/mcp", headers)
             return
+        if self.grok:
+            write_grok_files(self.dir, brief, app_url() + "/mcp", headers)
+            return
         (self.dir / "brief.md").write_text(brief, encoding="utf-8")
         mcp_server = {"type": "http", "url": app_url() + "/mcp", **({"headers": headers} if headers else {})}
         (self.dir / "mcp.json").write_text(json.dumps({"mcpServers": {SERVER: mcp_server}}, indent=1), encoding="utf-8")
 
     def command(self, prompt: str) -> list[str]:
-        """The command line that starts an agent: Claude Code with only the Read tool and this app's MCP tools, or
-        agy as the run folder's recap-writer agent (only reading files, and the app's tools) on this run's settings."""
+        """The command line that starts an agent: Claude Code with only the Read tool and this app's MCP tools, agy
+        as the run folder's recap-writer agent (only reading files, and the app's tools) on this run's settings, or
+        grok as its recap-writer agent with only read_file and the app's two writer tools allowed."""
         if self.agy:
             return [self.cli, "-p", prompt, "--agent", AGY_AGENT, "--settings", str(self.dir / "agy_settings.json"),
                     *(["--model", self.model] if self.model else []),
                     "--disable-slash-commands", "--output-format", "text", "--print-timeout", "0"]
+        if self.grok:
+            return [self.cli, "-p", prompt, "--cwd", str(self.dir), "--agent", str(self.dir / f"{GROK_AGENT}.md"),
+                    "--tools", ",".join(GROK_TOOLS), *(x for rule in GROK_ALLOW for x in ("--allow", rule)),
+                    *(["--model", self.model] if self.model else []),
+                    "--no-subagents", "--disable-web-search", "--no-memory", "--no-plan", "--output-format", "plain"]
         return [self.cli, "-p", prompt, "--model", self.model, "--tools", "Read",
                 "--allowedTools", f"Read,mcp__{SERVER}", "--permission-mode", "dontAsk",
                 "--mcp-config", str(self.dir / "mcp.json"), "--strict-mcp-config",
@@ -606,10 +892,13 @@ class Run:
         what = "Your chapter" if self.kind == "script" else "Your job"
         prompt = (f'{what}: "{ch.name}" of "{self.series}". Your instructions say how to work: start by calling '
                   f'the {SERVER} tool next_request with chapter "{ch.name}".')
+        if self.grok:  # (grok calls MCP tools through use_tool, by their full names)
+            prompt += (f" Call the app's tools with use_tool: {SERVER}__next_request and {SERVER}__submit_answer "
+                       "(no other tools of the app's).")
+        env = _agy_env() if self.agy else _grok_env() if self.grok else _env()
         with open(log, "wb") as f:
             ch.proc = subprocess.Popen(self.command(prompt), cwd=self.dir, stdout=f, stderr=subprocess.STDOUT,
-                                       stdin=subprocess.DEVNULL, env=_agy_env() if self.agy else _env(),
-                                       creationflags=NO_WINDOW)
+                                       stdin=subprocess.DEVNULL, env=env, creationflags=NO_WINDOW)
         ch.logs.append(log)
 
     def _said(self, ch: Chapter) -> str:
@@ -629,7 +918,7 @@ class Run:
             pipeline.pause_for(self.job, self.pause[trouble].format(detail=said[-160:].strip()))
             ch.launches = 0  # not the agent's fault
             if trouble == "login":
-                self.cli = (agy_status if self.agy else status)(refresh=True)["path"] or self.cli
+                self.cli = self._status()["path"] or self.cli
         elif ch.launches >= 2:
             raise AgentGone(f"its agent stopped before finishing, twice: {said[-300:] or 'no output'}")
         with self.lock:  # the new agent gets what the old one had, from the start
@@ -1029,7 +1318,8 @@ def write_script(job, p):
     opts = job.get("options") or {}
     s = p["settings"]
     launch = opts.get("agents", "app") != "session"
-    own = "antigravity_workers" if s.get("llm_provider") == "antigravity" and launch else "claude_code_workers"
+    own = ({"antigravity": "antigravity_workers", "grok": "grok_workers"}.get(s.get("llm_provider"))
+           if launch else None) or "claude_code_workers"
     workers = max(1, min(8, int(opts.get("workers") or s.get(own) or 4)))
     todo = plan(job, p)
     if not todo:
@@ -1043,7 +1333,7 @@ def write_script(job, p):
     run = Run(job, p, launch)
     job["claude_code_run"] = run.id
     if launch:
-        run.ready(chapter_brief(p))
+        run.ready(chapter_brief(p, fuller=run.grok))
     results = run.write(todo, workers, in_order)
     failed = [c for c in run.chapters.values() if c.state == "failed"]
     note = f"{run.label} wrote {sum(results)} of {len(todo)} chapters."
@@ -1193,10 +1483,22 @@ DEFAULT_NAMES = ("Use the names in the character list (in the instructions), in 
                  "the list. Someone not on the list gets the name the story gives them; never invent one.")
 
 
-def chapter_brief(p) -> str:
+def _fuller_wording(p) -> str:
+    """Grok's fuller wording for sex scenes between willing adults (the skill's references/grok_wording.md), to go
+    right after the brief's own section; "" for a YouTube-safe project, or without the file."""
+    f = SKILL / "references" / "grok_wording.md"
+    if p["settings"].get("youtube_safe") or not f.exists():
+        return ""
+    part = dict(_split(re.sub(r"(?s)<!--.*?-->\s*", "", f.read_text(encoding="utf-8")))).get(
+        "Fuller wording for this writer", "")
+    return part.rstrip("\n") + "\n\n" if part else ""
+
+
+def chapter_brief(p, fuller: bool = False) -> str:
     """The per-chapter agents' brief, from the narration skill: the series' saved brief when it has one (with the
     template's sections on getting the chapter from the app), else the template with the app's defaults, and the
-    YouTube-safe wording for a YouTube-safe project."""
+    YouTube-safe wording for a YouTube-safe project. fuller (Grok's agents): the fuller wording for willing adult
+    scenes after the sex-scene section, which keeps every age line and exception (_fuller_wording)."""
     template_file = SKILL / "references" / "brief_template.md"
     if not template_file.exists():
         raise RuntimeError(f"The recap-studio-narration skill wasn't found ({template_file}): Claude Code's agents "
@@ -1204,9 +1506,13 @@ def chapter_brief(p) -> str:
     template = re.sub(r"(?s)<!--.*?-->\s*", "", template_file.read_text(encoding="utf-8"))
     common = dict(_split(template))
     saved = sorted((SKILL / "series").glob(f"{p['id']}-*.md"))
+    extra = _fuller_wording(p) if fuller else ""
     if saved:  # the series' own brief: names, story and its tuned rules
         out = []
-        for title, part in _split(saved[0].read_text(encoding="utf-8")):
+        parts = _split(saved[0].read_text(encoding="utf-8"))
+        if any(title == "Black boxes" for title, _ in parts):  # (a brief tuned for YouTube keeps its wording)
+            extra = ""
+        for title, part in parts:
             if title in ("How you get your chapter", "Paths"):  # (Paths and Loop: an older brief, for the file bridge)
                 part = common["How you get your chapter"]
             elif title == "Loop":
@@ -1214,6 +1520,8 @@ def chapter_brief(p) -> str:
             elif title in ("Don't", "Report (when CHAPTER DONE)") and title in common:
                 part = common[title]
             out.append(part)
+            if title == "Sex scenes and wording" and extra:
+                out.append(extra)
         return "".join(out)
     youtube = {}
     if p["settings"].get("youtube_safe"):
@@ -1225,6 +1533,8 @@ def chapter_brief(p) -> str:
             part = f"## Names and story\n{DEFAULT_NAMES}\n\n"
         elif title == "Sex scenes and wording" and youtube:
             part = youtube["Sex scenes and wording"] + youtube.get("Black boxes", "")
+        elif title == "Sex scenes and wording" and extra:
+            part += extra
         out.append(part)
     text = "".join(out).replace("<SERIES>", p["name"].strip())
     return re.sub(r"(?s)\n<[^<>]*>(?=\n)", "", text)  # the template's notes to whoever fills it in

@@ -58,6 +58,9 @@ DEFAULT_SETTINGS = {
     # "antigravity": Google's agy command line on the user's Google AI plan, one agent per chapter (claude_code.py)
     "antigravity_model": "",         # an id `agy models` lists ("gemini-4-neon-high", "claude-opus-5-5-high"); "": agy's default
     "antigravity_workers": 4,        # chapters Antigravity's agents work on at once
+    # "grok": xAI's Grok Build command line on the user's Grok plan, one agent per chapter (claude_code.py)
+    "grok_model": "",                # an id `grok models` lists ("grok-4.7", "grok-4.7-build-fast"); "": grok's default
+    "grok_workers": 4,               # chapters Grok's agents work on at once
     "openrouter_model": "",          # chosen from OpenRouter's list (e.g. "google/gemini-3.8-flash")
     "gemini_model": "gemini-3.8-flash",
     "deepseek_model": "deepseek-flash",
@@ -140,7 +143,7 @@ DEFAULT_SETTINGS = {
 # script, the voice and the video format. Everything else is per project.
 GLOBAL_KEYS = {
     "llm_provider", "claude_model", "claude_code_model", "claude_code_workers", "antigravity_model",
-    "antigravity_workers", "ollama_url", "ollama_model", "use_vision", "panels_per_batch",
+    "antigravity_workers", "grok_model", "grok_workers", "ollama_url", "ollama_model", "use_vision", "panels_per_batch",
     "temperature", "voice", "voice_provider", "edge_voice", "elevenlabs_voice", "elevenlabs_model", "speed",
     "use_gpu", "parallel_workers", "use_magi", "ocr_english", "video_encoder", "video_workers",
     "openrouter_model", "gemini_model", "deepseek_model", "groq_model", "mistral_model", "setup_done",

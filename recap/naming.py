@@ -115,6 +115,9 @@ def writer_label(s: dict) -> str:
     if provider == "antigravity":
         from . import claude_code
         return f"Antigravity ({claude_code.agy_model_name(s.get('antigravity_model') or '')})"
+    if provider == "grok":
+        from . import claude_code
+        return f"Grok ({claude_code.grok_model_name(s.get('grok_model') or '')})"
     if provider in cloud.PROVIDERS:
         info = cloud.PROVIDERS[provider]
         return f"{info['name']} ({s.get(f'{provider}_model') or info['default_model']})"

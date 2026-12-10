@@ -642,7 +642,7 @@ async function loadEnv() {
   const line = (ok, good, bad) => el("div", { class: ok ? "" : "bad" }, ok ? good : bad);
   const addon = env.gpu.addon || {};  // GPU support, the download
   // Ollama's reachability matters only when it's the writer: with another writer, the writer's name instead
-  const ollama = globals && !["claude", "claude_code", "antigravity"].includes(globals.llm_provider) && !(env.writers && env.writers[globals.llm_provider]);
+  const ollama = globals && !["claude", "claude_code", "antigravity", "grok"].includes(globals.llm_provider) && !(env.writers && env.writers[globals.llm_provider]);
   $("#env").replaceChildren(
     ollama ? line(!env.ollama_error, `Ollama: ${env.ollama_models.length} model(s)`, "Ollama: not reachable")
       : el("div", {}, `Writer: ${globals ? writerLabel() : "…"}`),
@@ -811,15 +811,18 @@ function renderGlobal() {
   const claudeOn = globals.llm_provider === "claude";
   const codeOn = globals.llm_provider === "claude_code";
   const agOn = globals.llm_provider === "antigravity";
+  const gkOn = globals.llm_provider === "grok";
   const cloudOn = !!(env && env.writers && env.writers[globals.llm_provider]);
   $("#global-dialog .claude-only").hidden = !claudeOn;
   $("#global-dialog .claudecode-only").hidden = !codeOn;
   $("#global-dialog .antigravity-only").hidden = !agOn;
+  $("#global-dialog .grok-only").hidden = !gkOn;
   $("#global-dialog .cloud-only").hidden = !cloudOn;
-  $("#global-dialog .ollama-opts").hidden = claudeOn || codeOn || agOn || cloudOn;
+  $("#global-dialog .ollama-opts").hidden = claudeOn || codeOn || agOn || gkOn || cloudOn;
   renderWriterCards();
   if (codeOn) renderClaudeCode();
   if (agOn) renderAntigravity();
+  if (gkOn) renderGrok();
   fillSelects();
   if (cloudOn) renderCloud();
   renderVoice();
@@ -1482,6 +1485,7 @@ function writerLabel() {
   const service = env && env.writers && env.writers[globals.llm_provider];  // (env comes a few seconds after the page)
   if (globals.llm_provider === "claude_code") return `Claude Code (${globals.claude_code_model === "sonnet" ? "Sonnet" : "Opus"})`;
   if (globals.llm_provider === "antigravity") return `Antigravity (${agyModelName(globals.antigravity_model)})`;
+  if (globals.llm_provider === "grok") return `Grok (${grokModelName(globals.grok_model)})`;
   return globals.llm_provider === "claude"
     ? ((env && env.claude ? env.claude.models.find((m) => m.id === globals.claude_model) : null) || { name: globals.claude_model }).name
     : service ? `${service.name} (${globals[`${globals.llm_provider}_model`] || service.default_model || "no model chosen"})`
@@ -1511,11 +1515,12 @@ function bindProjectInput(input) {
 }
 document.querySelectorAll(".proj-settings [data-key]").forEach(bindProjectInput);
 
-// The writer as cards (Settings → Script writer, as the mockup): Claude Code, Antigravity, Claude API, a cloud service
+// The writer as cards (Settings → Script writer, as the mockup): Claude Code, Antigravity, Grok, Claude API, a cloud service
 // (which one in the box below) and Ollama; picking one sets the Writer dropdown behind them, which saves as any setting.
 const WRITER_CARDS = [
   ["claude_code", "Claude Code", "Your Claude subscription, through the Claude Code app on this PC. Nothing per recap."],
   ["antigravity", "Antigravity", "Your Google AI plan (Gemini, or Claude), through Google's agy command line on this PC. Nothing per recap."],
+  ["grok", "Grok", "Your Grok plan (SuperGrok or X Premium+), through xAI's grok command line on this PC. Nothing per recap."],
   ["claude", "Claude API", "Anthropic's API with your own key. A few cents a chapter."],
   ["cloud", "A cloud service", "Gemini, OpenRouter, DeepSeek, Groq or Mistral, with a key."],
   ["ollama", "Ollama, on this PC", "A local model. Free and private; the writing is plainer."],
@@ -1526,7 +1531,8 @@ function renderWriterCards() {
   if (!sel || !globals) return;
   const now = globals.llm_provider, kind = CLOUD_WRITERS.includes(now) ? "cloud" : now;
   const status = {
-    claude_code: $("#cc-status").textContent, antigravity: $("#ag-status").textContent, claude: $("#key-status").textContent,
+    claude_code: $("#cc-status").textContent, antigravity: $("#ag-status").textContent, grok: $("#gk-status").textContent,
+    claude: $("#key-status").textContent,
     cloud: $("#cloud-key-status").textContent,
     ollama: env ? (env.ollama_error ? "Not reachable" : `${plural((env.ollama_models || []).length, "model")} installed`) : "",
   };
@@ -1546,7 +1552,7 @@ $("#cloud-service").addEventListener("change", (e) => {
 });
 // the cards' status lines follow the checks (Claude Code found, a key tested) as they answer
 const writerWatch = new MutationObserver(() => { if ($("#global-dialog").open) renderWriterCards(); });
-for (const id of ["cc-status", "ag-status", "key-status", "cloud-key-status"]) writerWatch.observe($(`#${id}`), { childList: true, characterData: true, subtree: true });
+for (const id of ["cc-status", "ag-status", "gk-status", "key-status", "cloud-key-status"]) writerWatch.observe($(`#${id}`), { childList: true, characterData: true, subtree: true });
 
 document.querySelectorAll("#global-dialog [data-key]").forEach((input) => {
   input.addEventListener("change", async () => {
@@ -1630,6 +1636,46 @@ $("#ag-login").addEventListener("click", async () => {
     const r = await api("/api/antigravity/login", { method: "POST" });
     $("#ag-status").className = "muted";
     $("#ag-status").textContent = claudeLoginSaid(r).replace("signing in", "signing in (pick Google OAuth)");
+  } catch (e) { notify(e.message); }
+});
+
+// Grok as the script writer (claude_code.py, grok): found on this PC and signed in? Its models
+let grokStatus = null;  // the last /api/grok answer
+const grokModelName = (id) => !id ? "grok's default" : ((grokStatus && grokStatus.models || []).find((m) => m.id === id) || { name: id }).name;
+const grokStatusText = (st) => !st.found
+  ? (st.path ? `${st.error || "The grok found isn't xAI's Grok Build."} Install Grok Build (x.ai/cli), then press Check again.`
+    : "Grok's command line (grok) wasn't found on this computer. Install Grok Build (x.ai/cli), then press Check again.")
+  : !st.logged_in ? `grok ${st.version} is here but not signed in.`
+  : !st.skill ? "grok is ready, but the recap-studio-narration skill isn't next to the app (.claude\\skills, beside the app's folder): its agents need the brief there."
+  : `grok ${st.version}, signed in. Ready.`;
+// the model dropdown: grok's own default (named), then the account's models
+function grokModelOptions(sel, st, value) {
+  const models = st.models || [];
+  const known = models.some((m) => m.id === value);
+  const deflt = models.find((m) => m.default);
+  sel.replaceChildren(el("option", { value: "" }, deflt ? `grok's own default (${deflt.name})` : "grok's own default"),
+    ...(value && !known ? [el("option", { value }, value)] : []),
+    ...models.map((m) => el("option", { value: m.id }, m.name)));
+  sel.value = value || "";
+}
+async function renderGrok(refresh = false) {
+  const box = $("#gk-status");
+  if (refresh) box.textContent = "Checking…";
+  let st;
+  try { st = await api(`/api/grok${refresh ? "?refresh=true" : ""}`); }
+  catch (e) { box.className = "bad"; box.textContent = e.message; return; }
+  grokStatus = st;
+  $("#gk-login").hidden = !st.found || st.logged_in;
+  box.className = st.found && st.logged_in && st.skill ? "ok" : "bad";
+  box.textContent = grokStatusText(st);
+  grokModelOptions($("#gk-model-select"), st, globals.grok_model);
+}
+$("#gk-check").addEventListener("click", () => renderGrok(true));
+$("#gk-login").addEventListener("click", async () => {
+  try {
+    const r = await api("/api/grok/login", { method: "POST" });
+    $("#gk-status").className = "muted";
+    $("#gk-status").textContent = claudeLoginSaid(r);
   } catch (e) { notify(e.message); }
 });
 
@@ -1796,6 +1842,10 @@ function redrawProblem() {
     return !agyStatus ? null : !agyStatus.found ? "install Antigravity's command line (agy)"
       : !agyStatus.logged_in ? "sign in to Antigravity in Settings → Script writer" : null;
   }
+  if (p === "grok") {  // grok's own sign-in (Settings → Script writer → Grok), once it's been asked
+    return !grokStatus ? null : !grokStatus.found ? "install Grok's command line (grok)"
+      : !grokStatus.logged_in ? "sign in to Grok in Settings → Script writer" : null;
+  }
   if (!p || !env || !env.writers || !env.writers[p]) return "choose a service in Settings → Thumbnail redraw";
   const w = env.writers[p];
   return w.saved || w.env ? null : `add your ${w.name} key in Settings → Thumbnail redraw`;
@@ -1805,6 +1855,8 @@ function renderRedraw(message = null, ok = null) {
   const p = globals.redraw_provider;
   $("#redraw-agy").hidden = p !== "antigravity";
   if (p === "antigravity") renderRedrawAgy();
+  $("#redraw-grok").hidden = p !== "grok";
+  if (p === "grok") renderRedrawGrok();
   $("#redraw-opts").hidden = !p || !env || !env.writers || !env.writers[p];  // (env comes a moment after the page)
   if ($("#redraw-opts").hidden) return;
   const w = env.writers[p], r = env.redraw[p];
@@ -1834,6 +1886,19 @@ async function renderRedrawAgy() {
   box.className = ready ? "ok" : "bad";
   box.textContent = ready ? `agy ${st.version}, signed in: redraws use its image tool (Nano Banana) on your Google AI plan.`
     : !st.found ? agyStatusText(st) : `${agyStatusText(st)} Sign in in Settings → Script writer → Antigravity.`;
+}
+
+// Grok for the redraw: grok's status, as Settings → Script writer shows it, and no key or model to pick
+async function renderRedrawGrok() {
+  const box = $("#redraw-grok");
+  let st;
+  try { st = await api("/api/grok"); }
+  catch (e) { box.className = "bad"; box.textContent = e.message; return; }
+  grokStatus = st;
+  const ready = st.found && st.logged_in;
+  box.className = ready ? "ok" : "bad";
+  box.textContent = ready ? `grok ${st.version}, signed in: redraws use its image tool (Grok Imagine) on your Grok plan.`
+    : !st.found ? grokStatusText(st) : `${grokStatusText(st)} Sign in in Settings → Script writer → Grok.`;
 }
 
 async function loadRedrawModels(p) {
@@ -4703,6 +4768,7 @@ const WRITERS = [
   ["claude", "Claude (Anthropic)", "Read the story best in testing: kept track of who was narrating, who said what and what was only imagined. From about 1¢ (Haiku) to 40¢ (Opus) per chapter."],
   ["claude_code", "Claude Code (your Claude plan)", "Claude on your Claude subscription instead of API credit: a Claude Code agent writes each chapter. Needs Claude Code on this computer (on Windows, the Claude desktop app includes it), logged in to your Claude account."],
   ["antigravity", "Antigravity (your Google AI plan)", "Gemini, or Claude where your plan has it, on your Google AI plan instead of API credit: an Antigravity agent writes each chapter. Needs Google's agy command line on this computer, signed in to your Google account."],
+  ["grok", "Grok (your Grok plan)", "Grok on your SuperGrok or X Premium+ plan instead of API credit: a Grok agent writes each chapter. Needs xAI's Grok Build command line (grok) on this computer, signed in to your grok.com account."],
   ["openrouter", "OpenRouter", null],
   ["gemini", "Google Gemini", null],
   ["deepseek", "DeepSeek", null],
@@ -4912,10 +4978,41 @@ function antigravityDetails(box) {
   return box;
 }
 
+// Grok (grok): as Settings → Script writer shows it, for the setup's writer page
+function grokDetails(box) {
+  const status = el("div", { class: "muted" }, "Looking for Grok's command line…");
+  const login = el("button", { type: "button", hidden: true }, "Sign in to Grok");
+  const sel = el("select", { onchange: () => saveGlobal({ grok_model: sel.value }) });
+  const check = async (refresh) => {
+    let st;
+    try { st = await api(`/api/grok${refresh ? "?refresh=true" : ""}`); }
+    catch (e) { status.className = "bad"; status.textContent = e.message; return; }
+    grokStatus = st;
+    login.hidden = !st.found || st.logged_in;
+    status.className = st.found && st.logged_in && st.skill ? "ok" : "bad";
+    status.textContent = st.found && st.logged_in && st.skill ? `✓ ${grokStatusText(st)}` : grokStatusText(st);
+    grokModelOptions(sel, st, globals.grok_model);
+  };
+  login.addEventListener("click", async () => {
+    try {
+      const r = await api("/api/grok/login", { method: "POST" });
+      status.className = "muted";
+      status.textContent = claudeLoginSaid(r);
+    } catch (e) { notify(e.message); }
+  });
+  grokModelOptions(sel, {}, globals.grok_model);
+  box.append(status, el("div", { class: "key-row" }, login, el("button", { type: "button", class: "ghost small", onclick: () => check(true) }, "Check again")),
+    el("label", {}, "Model ", sel),
+    el("span", { class: "hint" }, "Each chapter uses your Grok plan's usage. If it runs out, the job pauses until it resets."));
+  check(false);
+  return box;
+}
+
 function writerDetails(p) {
   const box = el("div", { class: "setup-details" });
   if (p === "claude_code") return claudeCodeDetails(box);
   if (p === "antigravity") return antigravityDetails(box);
+  if (p === "grok") return grokDetails(box);
   if (p === "ollama") {
     const models = env.ollama_models.map((m) => m.name);
     if (env.ollama_error) {

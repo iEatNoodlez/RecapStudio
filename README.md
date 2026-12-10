@@ -104,7 +104,7 @@ At the **Publish** stage, your script writer also suggests a clickbait title, a 
 | Text | Reads the speech bubbles and captions, in English, Korean, Chinese or Japanese. | RapidOCR; PaddleOCR's PP-OCRv5 for Korean, Chinese and Japanese (optional download) |
 | Translate | Translates a Korean, Chinese or Japanese comic into English, and can letter the English into the bubbles. | Your script writer |
 | Characters | Finds who's who and suggests their names, or takes the cast from AniList or Kitsu. | DeepGHS's detectors and CCIP, the WD tagger (optional download); AniList or Kitsu through the Find the series plugin |
-| Script | Writes the narration a chapter at a time, from the pictures and the text. | A local model (Ollama), Claude Code on your Claude plan, Antigravity on your Google AI plan, or Claude, Gemini, OpenRouter, DeepSeek, Groq or Mistral with your own key |
+| Script | Writes the narration a chapter at a time, from the pictures and the text. | A local model (Ollama), Claude Code on your Claude plan, Antigravity on your Google AI plan, Grok on your Grok plan, or Claude, Gemini, OpenRouter, DeepSeek, Groq or Mistral with your own key |
 | Voice | Reads the narration aloud, or uses your own recording. | Kokoro on your PC, Microsoft Edge's voices, or ElevenLabs |
 | Title | Suggests a clickbait title and draws a labelled thumbnail, which an image model can repaint. | Your script writer; Gemini or OpenRouter image models |
 | Video | Scrolls webtoons, pans and zooms other comics, crossfades, adds your background music, writes subtitles, can draw CapCut-style captions and cuts Shorts. | OpenCV and ffmpeg |

@@ -645,7 +645,7 @@ def prompt_preview(pid: str):
     """What the model receives first: the first batch of scenes (Ollama) or of a chapter (Claude)."""
     p = _project(pid)
     s = p["settings"]
-    if s.get("llm_provider") in ("claude", "claude_code", "antigravity", *cloud.PROVIDERS):  # a whole chapter per request
+    if s.get("llm_provider") in ("claude", "claude_code", "antigravity", "grok", *cloud.PROVIDERS):  # a whole chapter per request
         chapter = p["chapters"][0]["name"] if p["chapters"] else "the first chapter"
         pieces = [x for x in p["panels"] if x.get("enabled", True) and p["chapters"]
                   and x["chapter"] == p["chapters"][0]["id"]]
@@ -1976,6 +1976,21 @@ def antigravity_status(refresh: bool = False):
 def antigravity_login():
     try:
         return claude_code.agy_login()
+    except RuntimeError as e:
+        raise HTTPException(404, str(e))
+
+
+# ---- Grok as the script writer (claude_code.py): xAI's Grok Build command line, on the user's Grok plan ----
+
+@app.get("/api/grok")
+def grok_status(refresh: bool = False):
+    return claude_code.grok_status(refresh)
+
+
+@app.post("/api/grok/login")
+def grok_login():
+    try:
+        return claude_code.grok_login()
     except RuntimeError as e:
         raise HTTPException(404, str(e))
 

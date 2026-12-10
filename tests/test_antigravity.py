@@ -119,7 +119,7 @@ check("agy missing: the redraw says so", "wasn't found" in why, why)
 
 import os  # noqa: E402
 import time  # noqa: E402
-home = data.parent / "home"
+home = data / "_home"
 brain = home / ".gemini" / "antigravity-cli" / "brain" / "conv-1"
 brain.mkdir(parents=True, exist_ok=True)
 saved = {k: os.environ.get(k) for k in ("USERPROFILE", "HOME")}
@@ -131,7 +131,7 @@ try:
     os.utime(old, (since - 3600, since - 3600))
     made = brain / "thumbnail_redraw_1.jpg"
     made.write_bytes(b"new")
-    elsewhere = data.parent / "elsewhere.jpg"
+    elsewhere = data / "_elsewhere.jpg"
     elsewhere.write_bytes(b"x")
     note = brain / "notes.txt"
     note.write_text("x")

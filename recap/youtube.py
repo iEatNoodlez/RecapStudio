@@ -762,6 +762,8 @@ REDRAW = {  # the services that can paint it, on the same keys as the script wri
     "openrouter": {"name": "OpenRouter", "default_model": "", "url": "https://openrouter.ai/api/v1/images"},
     # Google's agy command line on the user's Google AI plan: its image tool, Nano Banana (claude_code.agy_redraw)
     "antigravity": {"name": "Antigravity", "default_model": "", "url": ""},
+    # xAI's grok command line on the user's Grok plan: its image_edit tool, Grok Imagine (claude_code.grok_redraw)
+    "grok": {"name": "Grok", "default_model": "", "url": ""},
 }
 REDRAW_TIMEOUT = (30, 300)
 REDRAW_PROMPT = """Redraw this YouTube thumbnail (the first image) as one polished, high-detail anime \
@@ -784,6 +786,8 @@ def redraw_setup(settings) -> tuple[str, str]:
         raise RuntimeError("Choose a service for Redraw with AI in Settings → Thumbnail redraw")
     if provider == "antigravity":  # no key: agy's own sign-in, checked when it's asked (claude_code.agy_redraw)
         return provider, "Nano Banana"
+    if provider == "grok":  # no key: grok's own sign-in, checked when it's asked (claude_code.grok_redraw)
+        return provider, "Grok Imagine"
     if not cloud.has_key(provider):
         raise RuntimeError(f"Add your {REDRAW[provider]['name']} key in Settings → Thumbnail redraw")
     model = (settings.get("redraw_model") or REDRAW[provider]["default_model"]).strip()
@@ -794,7 +798,7 @@ def redraw_setup(settings) -> tuple[str, str]:
 
 def image_models(provider: str) -> list[dict]:
     """The service's models that make pictures: [{"id", "name"}], Google's first."""
-    if provider == "antigravity":  # agy's image tool has one model
+    if provider in ("antigravity", "grok"):  # agy's and grok's image tools have one model each
         return []
     if provider == "gemini":
         data = cloud._call("gemini", "GET", "/models", timeout=cloud.QUICK).get("data", [])
@@ -838,6 +842,9 @@ def redraw(project: dict) -> dict:
     if provider == "antigravity":
         from . import claude_code
         raw = claude_code.agy_redraw(project, prompt, images)
+    elif provider == "grok":
+        from . import claude_code
+        raw = claude_code.grok_redraw(project, prompt, images)
     else:
         raw = _redraw_request(provider, model, prompt, images)
     out = d / "output" / "thumbnail_ai.jpg"

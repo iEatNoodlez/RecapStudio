@@ -336,7 +336,7 @@ dialog::backdrop { background: rgba(0, 0, 0, .5); }
 .settings label > input:not([type=checkbox]), .settings label > select { color: var(--text); }
 .settings textarea { color: var(--text); }
 
-.settings .claude-only, .settings .claudecode-only, .settings .antigravity-only, .settings .cloud-only, .settings .ollama-opts { display: flex; flex-direction: column; gap: 8px; }
+.settings .claude-only, .settings .claudecode-only, .settings .antigravity-only, .settings .grok-only, .settings .cloud-only, .settings .ollama-opts { display: flex; flex-direction: column; gap: 8px; }
 #global-dialog { width: min(1080px, 96vw); }
 .global-form { display: flex; flex-direction: column; height: min(820px, 90vh); overflow: hidden; }
 .global-head { display: flex; align-items: center; gap: 12px; padding: 14px 18px; border-bottom: 1px solid var(--line); }
@@ -1039,6 +1039,7 @@ body.script-mode .stage-col { padding-top: 22px; }
 .gs-card small.on { color: var(--accent); }
 .writer-select-row { display: none; }
 .gs-pages > fieldset > .claude-only, .gs-pages > fieldset > .claudecode-only, .gs-pages > fieldset > .antigravity-only,
+.gs-pages > fieldset > .grok-only,
 .gs-pages > fieldset > .cloud-only, .gs-pages > fieldset > .ollama-opts {
   border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; background: var(--panel); margin-top: 8px;
 }

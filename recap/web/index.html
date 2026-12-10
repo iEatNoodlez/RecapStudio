@@ -404,7 +404,7 @@
         <span class="hint">Who writes the narration, suggests titles and names the characters. One for every project.</span>
         <div id="writer-cards" class="gs-cards" role="radiogroup" aria-label="Writer"></div>
         <label class="writer-select-row">Writer
-          <select data-key="llm_provider"><option value="ollama">Local model (Ollama)</option><option value="claude">Claude (Anthropic API, whole chapter at once)</option><option value="claude_code">Claude Code (your Claude plan, an agent per chapter)</option><option value="antigravity">Antigravity (your Google AI plan, an agent per chapter)</option><option value="openrouter">OpenRouter (many companies' models, one key)</option><option value="gemini">Google Gemini</option><option value="deepseek">DeepSeek</option><option value="groq">Groq</option><option value="mistral">Mistral</option></select></label>
+          <select data-key="llm_provider"><option value="ollama">Local model (Ollama)</option><option value="claude">Claude (Anthropic API, whole chapter at once)</option><option value="claude_code">Claude Code (your Claude plan, an agent per chapter)</option><option value="antigravity">Antigravity (your Google AI plan, an agent per chapter)</option><option value="grok">Grok (your Grok plan, an agent per chapter)</option><option value="openrouter">OpenRouter (many companies' models, one key)</option><option value="gemini">Google Gemini</option><option value="deepseek">DeepSeek</option><option value="groq">Groq</option><option value="mistral">Mistral</option></select></label>
         <div class="claude-only">
           <label>Claude model <select data-key="claude_model" id="claude-model-select"></select></label>
           <span id="claude-model-note" class="hint"></span>
@@ -458,6 +458,21 @@
           <label>Model <select data-key="antigravity_model" id="ag-model-select"><option value="">agy's own default</option></select></label>
           <label>Chapters at once <input data-key="antigravity_workers" type="number" min="1" max="8"></label>
           <span class="hint">Each agent may only read its request's files and use Recap Studio's tools: no commands, no writing files, no web. That's set for each run, so your own agy settings stay as they are.</span>
+        </div>
+        <div class="grok-only">
+          <span class="hint">Uses your Grok plan (SuperGrok or X Premium+) through xAI's Grok Build command line (grok), not API credit. For each chapter the app starts a fresh grok agent that reads every picture, a few chapters at a time, and saves its answers as it would Claude's. The agents follow the brief in the recap-studio-narration skill. Suggest names, titles and translations use it too.</span>
+          <div class="key-box">
+            <span class="field-head">Grok</span>
+            <div id="gk-status" class="muted"></div>
+            <div class="key-row">
+              <button id="gk-login" type="button" class="ghost small">Sign in to Grok</button>
+              <button id="gk-check" type="button" class="ghost small">Check again</button>
+            </div>
+            <span class="hint">Signing in opens a window that signs you in to grok.com in your browser (or shows a code to confirm there). grok keeps the sign-in on this PC; the app never sees it.</span>
+          </div>
+          <label>Model <select data-key="grok_model" id="gk-model-select"><option value="">grok's own default</option></select></label>
+          <label>Chapters at once <input data-key="grok_workers" type="number" min="1" max="8"></label>
+          <span class="hint">Each agent may only read its request's files and use Recap Studio's two writer tools: no commands, no writing files, no web, no memory, and nothing from your Claude Code or Cursor setup. That's set for each run, so your own grok settings stay as they are.</span>
         </div>
         <div class="cloud-only">
           <label>Service
@@ -596,8 +611,9 @@
       </fieldset>
       <fieldset id="redraw-box">
         <legend>Thumbnail redraw</legend>
-        <label>Service <select data-key="redraw_provider"><option value="">Off</option><option value="gemini">Google Gemini (Nano Banana)</option><option value="openrouter">OpenRouter (many image models, one key)</option><option value="antigravity">Antigravity (Nano Banana, on your Google AI plan)</option></select></label>
+        <label>Service <select data-key="redraw_provider"><option value="">Off</option><option value="gemini">Google Gemini (Nano Banana)</option><option value="openrouter">OpenRouter (many image models, one key)</option><option value="antigravity">Antigravity (Nano Banana, on your Google AI plan)</option><option value="grok">Grok (Grok Imagine, on your Grok plan)</option></select></label>
         <div id="redraw-agy" class="muted" hidden></div>
+        <div id="redraw-grok" class="muted" hidden></div>
         <div id="redraw-opts">
           <label>Model <input id="redraw-model" data-key="redraw_model" list="redraw-model-list" spellcheck="false" autocomplete="off">
             <datalist id="redraw-model-list"></datalist></label>
