@@ -35,7 +35,9 @@ async function api(path, opts = {}) {
 const projectTags = new Map();  // project id -> the ETag of the copy this page holds
 async function fetchProject(id, { fresh = false } = {}) {
   const tag = fresh ? null : projectTags.get(id);
-  const r = await fetch(`/api/projects/${id}`, tag ? { headers: { "If-None-Match": tag } } : {});
+  // (no-store: the browser's own cache would ask with its ETag itself and show its old copy, without a job started
+  // elsewhere, such as by a plugin or the app's MCP tools)
+  const r = await fetch(`/api/projects/${id}`, { cache: "no-store", ...(tag ? { headers: { "If-None-Match": tag } } : {}) });
   if (r.status === 304) return null;
   if (r.status === 401) location.href = "/login";
   if (!r.ok) {
@@ -3415,8 +3417,140 @@ function renderJob() {
   $("#job-wording").hidden = !waitingForWording();
   $("#job-characters").hidden = $("#review-wait").hidden = !waitingForCharacters();
   $("#job-credits").hidden = $("#credits-wait").hidden = !waitingForCredits();
+  $("#job-ai").hidden = !j.claude_code_run;  // (a writer run: Claude Code, Antigravity or Grok agents)
   box.classList.toggle("paused", j.status === "paused");
 }
+
+// ---- Watch the AI: what a writer run's agents are doing and writing (activity.py) ----
+// One run at a time (the newest, or the job's): its chapters down the side, and for the one picked what went on
+// between the app and its agent, the agent's own steps (thinking, tool calls, what came back) and what it wrote.
+// Asked for again every few seconds while the run is going on.
+const ai = { run: "", chapter: "", timer: null, data: null, open: { notes: true, steps: true, wrote: true } };
+const AI_STATES = { waiting: "Waiting its turn", writing: "Writing", done: "Done", failed: "Failed", ended: "Ended" };
+const AI_STEPS = { thinking: "Thinks", said: "Says", tool: "Uses", result: "Gets", error: "Error" };
+const aiClock = (t) => new Date(t * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit", second: "2-digit" });
+const aiDay = (t) => new Date(t * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+const aiFor = (s) => (s < 60 ? `${Math.max(0, Math.round(s))} s` : `${Math.round(s / 60)} min`);
+
+async function openAI(run = "") {
+  if (!current) return;
+  ai.run = run;
+  ai.chapter = "";
+  $("#ai-chapters").replaceChildren();
+  $("#ai-detail").replaceChildren();
+  if (!$("#ai-dialog").open) $("#ai-dialog").showModal();
+  await loadAIRuns();
+  await loadAI();
+}
+
+async function loadAIRuns() {
+  let list = [];
+  try { list = await api(`/api/projects/${current.id}/ai-runs`); } catch (e) { notify(e.message); }
+  // (with none asked for: one going on, else the newest script, not a redraw or a title made after it)
+  if (!list.some((r) => r.id === ai.run)) ai.run = (list.find((r) => r.live) || list.find((r) => r.kind === "Script") || list[0] || {}).id || "";
+  const sel = $("#ai-run");
+  sel.replaceChildren(...list.map((r) => el("option", { value: r.id },
+    `${aiDay(r.when)} · ${r.kind}${r.writer ? ` · ${r.writer}` : ""}${r.live ? " · going on" : ""}`)));
+  sel.value = ai.run;
+  sel.hidden = !list.length;
+  $("#ai-empty").hidden = !!list.length;
+  $("#ai-empty").textContent = "No AI has written for this project yet. Runs by Claude Code, Antigravity and Grok show here.";
+}
+
+async function loadAI() {
+  clearTimeout(ai.timer);
+  if (!$("#ai-dialog").open || !ai.run || !current) return;
+  const pid = current.id, run = ai.run;
+  try {
+    const v = await api(`/api/projects/${pid}/ai-activity?run=${encodeURIComponent(run)}`);
+    if (run !== ai.run || !current || current.id !== pid || !$("#ai-dialog").open) return;
+    ai.data = v;
+    renderAI();
+    if (v.live) ai.timer = setTimeout(loadAI, 3000);
+  } catch (e) {
+    $("#ai-detail").replaceChildren(el("p", { class: "error" }, e.message));
+  }
+}
+
+function aiNow(c, now) {
+  if (!c.now) return "";
+  return c.since ? `${c.now} · ${aiFor(now - c.since)}${c.now === "Last step" ? " ago" : ""}` : c.now;
+}
+
+function aiSection(key, title, ...kids) {
+  const d = el("details", { class: `ai-sec ai-sec-${key}` }, el("summary", {}, title), ...kids);
+  d.open = ai.open[key];
+  d.addEventListener("toggle", () => { ai.open[key] = d.open; });
+  return d;
+}
+
+function renderAI() {
+  const v = ai.data;
+  $("#ai-writer").textContent = [v.writer, v.live ? "going on now" : "ended", `its steps from ${v.steps_from}`]
+    .filter(Boolean).join(" · ");
+  if (!v.chapters.some((c) => c.name === ai.chapter)) {
+    ai.chapter = (v.chapters.find((c) => c.state === "writing") || v.chapters[0] || {}).name || "";
+  }
+  $("#ai-chapters").replaceChildren(...v.chapters.map((c) => el("button", {
+    type: "button", class: `ai-ch${c.name === ai.chapter ? " on" : ""}`,
+    onclick: () => { ai.chapter = c.name; renderAI(); },
+  }, el("span", { class: "ai-ch-name" }, c.name),
+  el("span", { class: `ai-state ai-${c.state || "none"}` }, AI_STATES[c.state] || c.state || "Not started"),
+  c.now ? el("span", { class: "ai-now" }, aiNow(c, v.now)) : null)));
+  const box = $("#ai-detail");
+  const c = v.chapters.find((x) => x.name === ai.chapter);
+  const oldSteps = box.querySelector(".ai-steps");
+  const scroll = oldSteps ? oldSteps.scrollTop : 0;
+  if (!c) {
+    box.replaceChildren(el("p", { class: "muted" }, v.notes.map((n) => n.text).join(" · ") || "Nothing here yet."));
+    return;
+  }
+  const head = el("div", { class: "ai-detail-head" }, el("b", {}, c.name),
+    el("span", { class: `ai-state ai-${c.state || "none"}` }, AI_STATES[c.state] || c.state || "Not started"),
+    c.now ? el("span", { class: "ai-now" }, aiNow(c, v.now)) : null,
+    c.tries > 1 ? el("span", { class: "muted" }, `${c.tries} agents so far`) : null,
+    c.detail ? el("span", { class: "error" }, c.detail) : null);
+  const notes = c.notes.length
+    ? el("div", { class: "ai-notes" }, ...c.notes.map((n) => el("div", { class: `ai-note ai-n-${n.kind.replace(/\W/g, "")}` },
+      el("span", { class: "ai-time" }, aiClock(n.t)), el("span", {}, n.text))))
+    : el("p", { class: "muted" }, "Nothing noted yet. (Runs from before this window was added don't have these notes.)");
+  const steps = el("div", { class: "ai-steps" },
+    c.dropped ? el("p", { class: "muted" }, `(${plural(c.dropped, "earlier step")} not shown)`) : null,
+    ...(c.steps.length ? c.steps.map((s) => (s.kind === "try"
+      ? el("div", { class: "ai-try" }, s.text)
+      : el("div", { class: `ai-step ai-${s.kind}` }, el("span", { class: "ai-label" }, AI_STEPS[s.kind] || s.kind),
+        el("span", { class: "ai-text" }, s.text))))
+      : [el("p", { class: "muted" }, v.writer.startsWith("a Claude Code session")
+        ? "This run's agents belong to a Claude Code session: their steps are in that session, not here."
+        : "Its agent hasn't done anything yet.")]));
+  const wrote = c.answers.length
+    ? el("div", { class: "ai-wrote" }, ...c.answers.map((a) => el("div", { class: "ai-part" },
+      el("div", { class: "ai-part-head" }, el("b", {}, a.request),
+        el("span", { class: `ai-state ai-${a.state.replace(/\W/g, "")}` }, {
+          taken: "Taken", "sent back": "Sent back to fix", early: "Drafted, waiting for the story so far",
+          waiting: "Nothing handed in yet",
+        }[a.state] || a.state),
+        a.scenes.length ? el("span", { class: "muted" }, plural(a.scenes.length, "scene")) : null,
+        a.sent_back ? el("span", { class: "muted" }, `sent back ${a.sent_back}×`) : null),
+      a.scenes.length ? el("ol", { class: "ai-scenes" }, ...a.scenes.map((s) => el("li", {},
+        el("span", { class: "ai-pieces" }, `P${s.pieces}`), s.text || el("i", { class: "muted" }, "(no narration)")))) : null,
+      a.summary ? el("p", { class: "ai-summary" }, el("b", {}, "Summary: "), a.summary) : null,
+      a.other ? el("pre", { class: "preview" }, a.other) : null)))
+    : el("p", { class: "muted" }, "Nothing handed in yet.");
+  box.replaceChildren(...[head,
+    aiSection("notes", "Between the app and the agent", notes),
+    aiSection("steps", "What the agent is doing", steps),
+    v.kind === "Thumbnail redraw" ? null : aiSection("wrote", "What it wrote", wrote)].filter(Boolean));  // (a redraw hands in a picture)
+  const list = box.querySelector(".ai-steps");
+  list.scrollTop = $("#ai-follow").checked ? list.scrollHeight : scroll;
+}
+
+$("#job-ai").addEventListener("click", () => openAI(current.job && current.job.claude_code_run || ""));
+$("#p-ai").addEventListener("click", () => openAI());
+$("#script-ai").addEventListener("click", () => openAI());
+$("#ai-run").addEventListener("change", () => { ai.run = $("#ai-run").value; ai.chapter = ""; loadAI(); });
+$("#ai-follow").addEventListener("change", () => { if (ai.data) renderAI(); });
+$("#ai-dialog").addEventListener("close", () => { clearTimeout(ai.timer); ai.data = null; });
 
 // ---- the YouTube title and thumbnail (the Publish stage): suggested after the script (youtube.py), or with Suggest ----
 const MARK_NAMES = { label: "Label", reaction: "Reaction", line: "Speech bubble" };
@@ -4040,7 +4174,8 @@ function renderPanels() {
     meta.set(g[0].id, { n, first });
     items.push(sceneItem(g, n++, first));
   }
-  $("#scene-list").replaceChildren(...items, words && !groups.length ? el("li", { class: "muted scene-none" }, "No scene has those words.") : null);
+  // (replaceChildren would show a null as the word "null": the note goes in only when there is one)
+  $("#scene-list").replaceChildren(...items, ...(words && !groups.length ? [el("li", { class: "muted scene-none" }, "No scene has those words.")] : []));
   const onItem = $("#scene-list .scene-item.on");
   if (onItem) onItem.scrollIntoView({ block: "nearest" });
   // the scene open

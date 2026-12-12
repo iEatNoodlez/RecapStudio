@@ -29,7 +29,8 @@ from starlette.concurrency import run_in_threadpool
 
 import requests
 
-from . import (auth, bubbles, captions, charscan, claude, claude_code, cloud, cover, credits, editors, estimates, focus,
+from . import (activity, auth, bubbles, captions, charscan, claude, claude_code, cloud, cover, credits, editors,
+               estimates, focus,
                fonts,
                gpu, importer, magi, mcp, music, ocr, online_voices, package, panels, phone, pipeline, plugins, scenes,
                script, sources, store, system, translate, tts, updates, video, voiceover, youtube)
@@ -638,6 +639,27 @@ def estimate(pid: str, chapters: str = ""):
                                       ["editors"])["editors"] for kind in editors.KINDS}
     # Run all: what's left, step after step (the voice and video allow for the script it writes)
     return {**each, "editors": kinds, "run_all": estimates.estimate(p, chosen, pipeline.STEPS, True)}
+
+
+@app.get("/api/projects/{pid}/ai-runs")
+def ai_runs(pid: str):
+    """The project's writer runs, newest first, for the AI activity window (activity.py)."""
+    _project(pid)
+    return activity.runs(pid)
+
+
+@app.get("/api/projects/{pid}/ai-activity")
+def ai_activity(pid: str, run: str = ""):
+    """What one writer run's agents did and wrote (the newest run when none is named), for the AI activity window:
+    the app's notes, each agent's steps (its thinking, tool calls and results) and its answers."""
+    _project(pid)
+    run = run or next((r["id"] for r in activity.runs(pid)), "")
+    if not run:
+        raise HTTPException(404, "No AI has written for this project yet.")
+    try:
+        return activity.view(pid, run)
+    except FileNotFoundError:
+        raise HTTPException(404, "That run isn't in the project's folder any more.")
 
 
 @app.get("/api/projects/{pid}/prompt-preview")

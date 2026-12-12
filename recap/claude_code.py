@@ -670,6 +670,31 @@ def grok_model_name(model: str) -> str:
 
 # ---- requests ----------------------------------------------------------------------
 
+def stream_words(text: str) -> str:
+    """The words in Claude Code's stream-json output (--output-format stream-json): the result's text when it
+    ended, else what it said along the way. Lines that aren't the stream's (an error printed as it is) are kept."""
+    said, result, other = [], "", []
+    for line in text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            e = json.loads(line)
+        except ValueError:
+            other.append(line)
+            continue
+        if not isinstance(e, dict):
+            other.append(line)
+        elif e.get("type") == "result" and isinstance(e.get("result"), str):
+            result = e["result"].strip()
+        elif e.get("type") == "assistant":
+            for b in (e.get("message") or {}).get("content") or []:
+                if isinstance(b, dict) and b.get("type") == "text" and str(b.get("text", "")).strip():
+                    said.append(b["text"].strip())
+    words = result or "\n\n".join(said)
+    return "\n".join(other + ([words] if words else [])).strip()
+
+
 def slug(name: str) -> str:
     return re.sub(r"[^A-Za-z0-9.-]+", "_", name)
 
@@ -830,6 +855,8 @@ class Run:
         self.finished = 0.0  # when it ended: an agent asking afterwards still hears how its chapter ended
         self.cli = None
         self.collectors = []
+        self.handed = {}  # chapter -> what next_request last said to its agent (noted once, not each time)
+        self._notes = threading.Lock()
         RUNS[self.id] = self
         for old in list(RUNS)[:-6]:  # keep the latest few
             RUNS.pop(old, None)
@@ -839,6 +866,18 @@ class Run:
     def _status(self) -> dict:
         """The writer's command line: where it is and whether it's signed in (asked afresh)."""
         return (agy_status if self.agy else grok_status if self.grok else status)(refresh=True)
+
+    def note(self, chapter: str, kind: str, text: str):
+        """One line of what went on between the app and the agents, in the run's activity.jsonl (Watch the AI:
+        activity.py): the agent started or stopped, a request handed out, an answer taken or sent back."""
+        line = json.dumps({"t": round(time.time(), 1), "chapter": chapter, "kind": kind, "text": text},
+                          ensure_ascii=False)
+        with self._notes:
+            try:
+                with open(self.dir / "activity.jsonl", "a", encoding="utf-8") as f:
+                    f.write(line + "\n")
+            except OSError:
+                pass
 
     def ready(self, brief: str):
         """Find the writer's command and check it's signed in (pausing the job until it is), then write the agents'
@@ -854,6 +893,7 @@ class Run:
         self.cli = st["path"]
         if self.agy:
             self.label = f"Antigravity ({agy_model_name(self.model)})"  # (the model list is known now)
+        self.note("", "run", f"Written by {self.label}")
         # (a server's /mcp needs its API key, like any other program's request)
         headers = {"X-Api-Key": auth.api_key()} if system.SERVER else {}
         if self.agy:
@@ -883,7 +923,9 @@ class Run:
                 "--allowedTools", f"Read,mcp__{SERVER}", "--permission-mode", "dontAsk",
                 "--mcp-config", str(self.dir / "mcp.json"), "--strict-mcp-config",
                 "--append-system-prompt-file", str(self.dir / "brief.md"),
-                "--disable-slash-commands", "--no-session-persistence", "--output-format", "text"]
+                "--disable-slash-commands", "--no-session-persistence",
+                # (each step as it happens, for Watch the AI; _said takes the words back out)
+                "--output-format", "stream-json", "--verbose"]
 
     def _launch(self, ch: Chapter):
         """Start a fresh agent for this chapter (or job), in the run's folder."""
@@ -900,12 +942,16 @@ class Run:
             ch.proc = subprocess.Popen(self.command(prompt), cwd=self.dir, stdout=f, stderr=subprocess.STDOUT,
                                        stdin=subprocess.DEVNULL, env=env, creationflags=NO_WINDOW)
         ch.logs.append(log)
+        self.note(ch.name, "start", f"Agent started (try {ch.launches})" + (f", {self.label}" if ch.launches == 1 else ""))
 
     def _said(self, ch: Chapter) -> str:
+        """What the chapter's latest agent said: its log, or the words in Claude Code's stream (its answer, or
+        what it said along the way when it stopped early, such as a sign-in message)."""
         try:
-            return ch.logs[-1].read_text(encoding="utf-8", errors="replace").strip()
+            text = ch.logs[-1].read_text(encoding="utf-8", errors="replace").strip()
         except (OSError, IndexError):
             return ""
+        return text if self.agy or self.grok else stream_words(text)
 
     def _watch(self, ch: Chapter):
         """While a chapter waits for its agent: if the agent stopped, find out why, and start another (pausing
@@ -914,6 +960,10 @@ class Run:
             return
         said = self._said(ch)
         trouble = next((k for k, rx in self.trouble.items() if rx.search(said[-2000:])), None)
+        self.note(ch.name, "stopped", f"The agent stopped before finishing (exit code {ch.proc.returncode})"
+                  + {"login": ": it isn't signed in, so the job waits for that",
+                     "limit": ": the plan's limit, so the job waits for it"}.get(trouble or "", "")
+                  + (f". Its last words: {said[-300:].strip()}" if said else ". It said nothing."))
         if trouble:
             pipeline.pause_for(self.job, self.pause[trouble].format(detail=said[-160:].strip()))
             ch.launches = 0  # not the agent's fault
@@ -1010,12 +1060,15 @@ class Run:
             (r.folder / "prompt.md").write_text("\n".join(lines), encoding="utf-8")
 
         r.check = lambda data: self._check_chapter(ch, r, data, n, cover)
+        what = f"{r.folder.name}: {n} pieces on {len(names)} picture sheets"
         before, ch.before = ch.before, None  # only a chapter's first request waits for the chapter before
         if before is not None:
             task = head.rsplit("\n\n", 1)[-1]  # "Narrate the following N pieces from ...", after the story so far
             if not before.is_set():
                 write_prompt(f"{DRAFT_HEAD}\n\n{task}")
                 r.state = "draft"
+                self.note(ch.name, "request", f"{what}, to draft: the chapter before is still being written")
+                what = f"{r.folder.name}: the story so far is here, from the chapter before"
                 while not before.wait(0.5):
                     pipeline._check(self.job)
                     self._watch(ch)
@@ -1026,6 +1079,7 @@ class Run:
             head = (f"{context}\n\n" if context else "This is the beginning of the story.\n\n") + task  # as claude._content
         write_prompt(head)
         r.state = "open"
+        self.note(ch.name, "request", what)
         return self._wait(ch, r)
 
     def ask(self, ch: Chapter, params, check) -> str:
@@ -1055,6 +1109,7 @@ class Run:
                      + f"Then answer with submit_answer (request {json.dumps(r.id)}).")
         r.check = check
         r.state = "open"
+        self.note(ch.name, "request", f"{r.folder.name}: " + (f"{len(names)} pictures" if names else "text only"))
         return self._wait(ch, r)
 
     def _check_chapter(self, ch, r, data, n, cover) -> str | None:
@@ -1184,15 +1239,23 @@ class Run:
             try:
                 answer = json.loads(answer)
             except ValueError as e:
+                self.note(r.chapter, "answer", f"{r.folder.name}: an answer that isn't JSON ({e})")
                 raise ToolError(f"answer isn't JSON: {e}")
         if not isinstance(answer, dict):
+            self.note(r.chapter, "answer", f"{r.folder.name}: an answer that isn't a JSON object")
             raise ToolError("answer must be a JSON object")
+        got = answer.get("scenes")
+        size = (f"{len(got)} scene{'' if len(got) == 1 else 's'}, "
+                f"{sum(len(str(s.get('narration', '')).split()) for s in got if isinstance(s, dict))} words"
+                if isinstance(got, list) else ", ".join(list(answer)[:6]) or "empty")
         with self.lock:
             if r.state == "done":
                 return "Already saved. Call next_request for what's next."
             if r.state == "draft":
                 (r.folder / "answer.early.json").write_text(json.dumps(answer, ensure_ascii=False, indent=1),
                                                             encoding="utf-8")
+                self.note(r.chapter, "answer", f"{r.folder.name}: an answer ({size}) before the story so far was "
+                          "here; not taken yet")
                 return ("NOT YET: the story so far isn't here, so this answer wasn't taken. Call next_request: it "
                         "says READY with the story so far. Check your draft against it, then submit.")
         try:
@@ -1205,14 +1268,23 @@ class Run:
             if problem:
                 r.problem = problem
                 (r.folder / f"answer.bad_{int(time.time())}.json").write_text(text, encoding="utf-8")
+                self.note(r.chapter, "sent back", f"{r.folder.name}: an answer ({size}) sent back: {problem[:600]}")
                 return f"FIX: this answer wasn't taken.\n{problem}\nCorrect it and call submit_answer again."
             r.problem, r.answer, r.state = None, text, "done"
             (r.folder / "answer.json").write_text(text, encoding="utf-8")
+            self.note(r.chapter, "taken", f"{r.folder.name}: an answer ({size}), taken")
             for sheet in r.folder.glob("sheet_*.*"):  # the pictures aren't needed again
                 sheet.unlink(missing_ok=True)
         r.event.set()
         return ("SAVED. Call next_request again: a long chapter comes in parts, and when all of it is saved it says "
                 "CHAPTER DONE.")
+
+    def told(self, chapter: str, text: str):
+        """Note what next_request said to a chapter's agent, once each time it changes (not every WAITING)."""
+        head = text.split("\n", 1)[0].replace(f"{self.id}/", "")
+        if self.handed.get(chapter) != head:
+            self.handed[chapter] = head
+            self.note(chapter, "told", f"next_request: {head}")
 
     def summary(self) -> dict:
         return {"run": self.id, "folder": str(self.dir), "agents": "app" if self.launch else "session",
@@ -1273,13 +1345,16 @@ class Run:
                 self._launch(ch)
             pipeline._api_chapter(self.job, p, chapter, groups, write, self.label, narrate)
             ch.state = "done"
+            self.note(ch.name, "done", "The chapter is written and saved")
             return True
         except pipeline.Cancelled:
             ch.state, ch.detail = "failed", "cancelled"
+            self.note(ch.name, "failed", "Cancelled")
             raise
         except Exception as e:  # noqa: BLE001  (one chapter failing doesn't stop the others)
             traceback.print_exc()
             ch.state, ch.detail = "failed", f"{type(e).__name__}: {e}"[:400]
+            self.note(ch.name, "failed", f"Not written: {ch.detail}")
             return False
         finally:
             ch.ended.set()
@@ -1334,6 +1409,8 @@ def write_script(job, p):
     job["claude_code_run"] = run.id
     if launch:
         run.ready(chapter_brief(p, fuller=run.grok))
+    else:
+        run.note("", "run", "Written by a Claude Code session's own agents")
     results = run.write(todo, workers, in_order)
     failed = [c for c in run.chapters.values() if c.state == "failed"]
     note = f"{run.label} wrote {sum(results)} of {len(todo)} chapters."
@@ -1356,6 +1433,8 @@ class Asker:
     def __init__(self, job, project, kind, chapter, brief, schema, check):
         self.schema = schema
         self.run = Run(job, project, launch=True, kind=kind)
+        if isinstance(job, dict):  # (Watch the AI follows the job's latest run)
+            job["claude_code_run"] = self.run.id
         self.ch = Chapter({"id": kind, "name": chapter})
         self.run.chapters[chapter] = self.ch
         self.run.ready(brief.format(series=project["name"].strip(), server=SERVER, chapter=chapter))
@@ -1368,6 +1447,7 @@ class Asker:
 
     def close(self, ok: bool):
         self.ch.state = "done" if ok else "failed"
+        self.run.note(self.ch.name, self.ch.state, "Done" if ok else "Ended without an answer taken")
         self.ch.ended.set()
         t = threading.Thread(target=self.run._collect, args=(self.ch,), daemon=True)
         t.start()
@@ -1565,10 +1645,12 @@ def next_request(chapter: str, wait: float = 60) -> str:
             return (f"NO RUN: no Claude Code run has a chapter named {json.dumps(chapter)}."
                     + (f" Chapters in runs now: {', '.join(names)}." if names else ""))
         text = run.next_for(chapter)
+        if not text and time.time() >= end:
+            text = ("WAITING: nothing new yet (the chapter before yours may still be being written). Call "
+                    "next_request again.")
         if text:
+            run.told(chapter, text)
             return text
-        if time.time() >= end:
-            return "WAITING: nothing new yet (the chapter before yours may still be being written). Call next_request again."
         time.sleep(0.5)
 
 

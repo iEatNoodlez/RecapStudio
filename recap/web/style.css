@@ -543,6 +543,43 @@ dialog.overlay-host::backdrop { background: transparent; }
 #scan-bar { height: 100%; width: 0; background: var(--accent); transition: width .3s; }
 #scan-scope { display: flex; flex-direction: column; gap: 4px; }
 dialog.wide-dialog { width: min(1040px, 94vw); }
+/* Watch the AI (activity.py): the run's chapters beside the one picked */
+dialog.ai-dialog { width: min(1180px, 96vw); }
+.ai-head { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+.ai-head #ai-writer { flex: 1; font-size: 13px; }
+.ai-body { display: grid; grid-template-columns: 230px 1fr; gap: 12px; min-height: 0; }
+.ai-chapters { display: flex; flex-direction: column; gap: 6px; overflow: auto; max-height: 68vh; }
+.ai-ch { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; text-align: left; padding: 7px 9px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--text); font-weight: 400; }
+.ai-ch.on { border-color: var(--accent); background: var(--panel); }
+.ai-ch-name { font-size: 13px; font-weight: 600; }
+.ai-now { font-size: 12px; color: var(--muted); }
+.ai-state { font-size: 11px; padding: 0 7px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); }
+.ai-state.ai-writing { color: var(--accent); border-color: var(--accent); }
+.ai-state.ai-done, .ai-state.ai-taken { color: var(--ok); border-color: var(--ok); }
+.ai-state.ai-failed, .ai-state.ai-sentback { color: var(--danger); border-color: var(--danger); }
+.ai-detail { display: flex; flex-direction: column; gap: 8px; overflow: auto; max-height: 68vh; min-width: 0; }
+.ai-detail-head { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.ai-sec > summary { cursor: pointer; font-weight: 600; font-size: 13px; padding: 2px 0; }
+.ai-notes { display: flex; flex-direction: column; gap: 2px; font-size: 12.5px; }
+.ai-note { display: flex; gap: 8px; }
+.ai-time { color: var(--muted); flex: none; font-variant-numeric: tabular-nums; }
+.ai-n-sentback, .ai-n-failed, .ai-n-stopped { color: var(--danger); }
+.ai-n-taken, .ai-n-done { color: var(--ok); }
+.ai-steps { display: flex; flex-direction: column; gap: 4px; max-height: 42vh; overflow: auto; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); }
+.ai-step { display: flex; gap: 8px; font-size: 12.5px; line-height: 1.45; }
+.ai-label { flex: none; width: 46px; color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .03em; padding-top: 2px; }
+.ai-text { white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0; }
+.ai-thinking .ai-text { color: var(--muted); font-style: italic; }
+.ai-tool .ai-text { font-family: Consolas, ui-monospace, monospace; color: var(--accent); }
+.ai-result .ai-text { font-family: Consolas, ui-monospace, monospace; font-size: 11.5px; color: var(--muted); }
+.ai-error .ai-text, .ai-error .ai-label { color: var(--danger); }
+.ai-try { font-size: 12px; font-weight: 600; border-top: 1px dashed var(--line); padding-top: 4px; margin-top: 4px; }
+.ai-part { display: flex; flex-direction: column; gap: 4px; margin-bottom: 8px; }
+.ai-part-head { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 13px; }
+.ai-scenes { margin: 0; padding-left: 22px; font-size: 13px; line-height: 1.5; display: flex; flex-direction: column; gap: 3px; }
+.ai-pieces { color: var(--muted); font-size: 11px; margin-right: 6px; font-variant-numeric: tabular-nums; }
+.ai-summary { margin: 0; font-size: 13px; }
+@media (max-width: 760px) { .ai-body { grid-template-columns: 1fr; } .ai-chapters { max-height: 24vh; } }
 .review-head { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
 .review-head #review-summary { flex: 1; }
 .review-list { overflow: auto; display: flex; flex-direction: column; gap: 10px; min-height: 80px; }
@@ -961,7 +998,8 @@ body.script-mode #sidebar > :not(#script-rail) { display: none; }
 .script-rail { display: flex; flex-direction: column; min-height: 0; flex: 1; }
 .script-rail .rail-back { display: inline-flex; padding: 16px 14px 10px; }
 .script-rail-head { display: flex; flex-direction: column; gap: 6px; padding: 0 14px 10px; }
-.script-title { font-weight: 600; font-size: 18px; }
+.script-title { font-weight: 600; font-size: 18px; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.script-title .script-ai { font-weight: 400; }
 #script-counts { font-size: 12px; }
 .scene-find { height: 34px; flex: none; }
 .scene-find input { font-size: 13px; }

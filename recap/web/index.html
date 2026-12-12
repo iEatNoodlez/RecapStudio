@@ -23,7 +23,7 @@
   <div id="script-rail" class="script-rail" hidden>
     <a id="script-back" class="rail-back script-back" href="#project" title="Back to the project">‹ <span id="script-back-name">Project</span></a>
     <div class="script-rail-head">
-      <div class="script-title">Script</div>
+      <div class="script-title">Script <button id="script-ai" type="button" class="ghost small script-ai" title="What the AI did and wrote in this project's runs: Claude Code, Antigravity or Grok">AI activity</button></div>
       <div id="script-counts" class="muted"></div>
       <label class="lib-find scene-find"><span class="np-search-icon" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/></svg></span><input id="scene-find" type="search" placeholder="Find in the script" aria-label="Find in the script" autocomplete="off"></label>
     </div>
@@ -221,7 +221,7 @@
 
       <!-- the job under way: at the foot of the stage column, with Pause and Cancel -->
       <div id="job" class="job" hidden>
-        <div class="job-row"><span id="job-msg"></span><button id="job-wording" class="primary small" hidden>Check wording</button><button id="job-credits" class="primary small" hidden>Check the scan group's pages</button><button id="job-characters" class="primary small" hidden>Review characters</button><button id="job-pause" class="ghost small">Pause</button><button id="job-cancel" class="ghost small">Cancel</button></div>
+        <div class="job-row"><span id="job-msg"></span><button id="job-wording" class="primary small" hidden>Check wording</button><button id="job-credits" class="primary small" hidden>Check the scan group's pages</button><button id="job-characters" class="primary small" hidden>Review characters</button><button id="job-ai" class="ghost small" hidden title="What the AI writing this is doing and writing, as it happens">Watch the AI</button><button id="job-pause" class="ghost small">Pause</button><button id="job-cancel" class="ghost small">Cancel</button></div>
         <div class="bar"><div id="job-bar"></div></div>
         <div id="job-error" class="error"></div>
       </div>
@@ -308,6 +308,7 @@
             <div class="prompt-actions">
               <button id="p-reset" class="ghost">Reset persona, rules and style</button>
               <button id="p-preview" class="ghost">Preview prompt</button>
+              <button id="p-ai" class="ghost" title="What the AI did and wrote in this project's runs: Claude Code, Antigravity or Grok">AI activity</button>
             </div>
           </div>
           <pre id="p-preview-out" class="preview" hidden></pre>
@@ -942,6 +943,24 @@
       <button value="cancel" class="ghost">Close</button>
       <button type="button" id="vo-start" class="primary" disabled>Upload and split</button>
     </div>
+  </form>
+</dialog>
+
+<!-- Watch the AI: what a writer run's agents are doing and writing (activity.py) -->
+<dialog id="ai-dialog" class="wide-dialog ai-dialog">
+  <form method="dialog" novalidate class="import-form">
+    <h2>AI activity</h2>
+    <div class="ai-head">
+      <select id="ai-run" aria-label="Run"></select>
+      <span id="ai-writer" class="muted"></span>
+      <label class="check"><input type="checkbox" id="ai-follow" checked> Follow along</label>
+    </div>
+    <p id="ai-empty" class="muted" hidden></p>
+    <div class="ai-body">
+      <div id="ai-chapters" class="ai-chapters"></div>
+      <div id="ai-detail" class="ai-detail"></div>
+    </div>
+    <div class="import-actions"><button value="cancel" class="ghost">Close</button></div>
   </form>
 </dialog>
 
